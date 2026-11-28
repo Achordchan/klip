@@ -14,8 +14,26 @@ const state = {
   search: "",
   selectedId: null,
   cardFilter: "all",
-  newCodes: []
+  newCodes: [],
+  // 每个列表的请求序号和“本地改动”序号：只有最后发出、而且发出之后本地没有再改过的那次刷新才会写回，
+  // 晚到的旧响应不会盖掉更新的状态（每次改动之后都会再刷新一次，最终一定和服务端对上）。
+  seq: { users: { load: 0, mutation: 0 }, cards: { load: 0, mutation: 0 } }
 };
+
+function beginLoad(list) {
+  const s = state.seq[list];
+  s.load += 1;
+  return { load: s.load, mutation: s.mutation };
+}
+
+function isCurrentLoad(list, ticket) {
+  const s = state.seq[list];
+  return ticket.load === s.load && ticket.mutation === s.mutation;
+}
+
+function markMutated(list) {
+  state.seq[list].mutation += 1;
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -160,14 +178,18 @@ async function loadAuth() {
 }
 
 async function loadUsers() {
+  const ticket = beginLoad("users");
   const data = await api("/admin/users/list");
+  if (!isCurrentLoad("users", ticket)) return;
   state.users = Array.isArray(data.users) ? data.users : [];
   state.loaded.users = true;
   renderUsers();
 }
 
 async function loadCards() {
+  const ticket = beginLoad("cards");
   const data = await api("/admin/cards/list");
+  if (!isCurrentLoad("cards", ticket)) return;
   state.cards = Array.isArray(data.cards) ? data.cards : [];
   state.loaded.cards = true;
   renderCards();
@@ -337,6 +359,7 @@ function syncRenewLabel() {
 }
 
 function patchUser(id, patch) {
+  markMutated("users");
   state.users = state.users.map((user) => (user.id === id ? { ...user, ...patch } : user));
   renderUsers();
 }
@@ -344,13 +367,22 @@ function patchUser(id, patch) {
 async function setTier(button) {
   const user = selectedUser();
   const tier = button.dataset.tier || null;
-  if (!user || (user.tier || null) === tier) return;
-  await withBusy(button, async () => {
-    await api("/admin/user/tier", { emailOrUserId: user.id, tier });
-    patchUser(user.id, { tier });
-    toast(tier ? `已改为 ${tier}` : "已取消套餐");
-    syncInBackground(loadUsers);
-  });
+  const picker = $("tierPicker");
+  if (!user || (user.tier || null) === tier || picker.classList.contains("pending")) return;
+  // 一次只改一个：改完之前整排按钮都不能点，最后存下的一定是最后点的那个。
+  picker.classList.add("pending");
+  picker.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  try {
+    await withBusy(button, async () => {
+      await api("/admin/user/tier", { emailOrUserId: user.id, tier });
+      patchUser(user.id, { tier });
+      toast(tier ? `已改为 ${tier}` : "已取消套餐");
+      syncInBackground(loadUsers);
+    });
+  } finally {
+    picker.classList.remove("pending");
+    picker.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+  }
 }
 
 async function renew() {
@@ -424,7 +456,7 @@ function renderCards() {
   $("copyNewButton").textContent = `复制新生成的 ${state.newCodes.length} 张`;
 
   const rows = $("cardRows");
-  if (!state.loaded.cards) {
+  if (!state.loaded.cards && !state.cards.length) {
     rows.innerHTML = skeletonRows(5);
     return;
   }
@@ -465,6 +497,7 @@ async function generateCards(event) {
     const data = await api("/admin/card/generate", { count, durationDays });
     const codes = Array.isArray(data.codes) ? data.codes : [];
     const now = new Date().toISOString();
+    markMutated("cards");
     state.newCodes = codes;
     state.cards = [...codes.map((code) => ({ code, duration_days: durationDays, created_at: now, used_by: null })), ...state.cards];
     state.cardFilter = "all";
