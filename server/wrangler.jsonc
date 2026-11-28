@@ -29,4 +29,7 @@
   }
   // 机密用 `wrangler secret put` 设置：AUTH_SIGNING_KEY、ADMIN_KEY、ADMIN_PASSWORD、SMTP_PASSWORD
   // ADMIN_EMAIL 和 ADMIN_PASSWORD 是后台的预设账号，在后台改过账号密码之后就不再用它们（见 README）。
+  // 预设登录名原来是邮箱，改成 admin 时 Klip 线上从没设过 ADMIN_PASSWORD（后台密码登录一直是 503），
+  // 也没有设 ADMIN_KEY，所以没有能用旧登录名登录的人或脚本。别的部署沿用这份配置时，改登录名前先确认这一点，
+  // 已经在用的话保留原来的值，登录后在后台改。
 }
