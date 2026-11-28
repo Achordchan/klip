@@ -129,6 +129,8 @@ type Hooks struct {
 	OpenApp  func(app string) error
 	Swap     func(a, b string) error
 	CopyTree func(src, dst string) error
+	// Rename is os.Rename; tests make it fail as across volumes.
+	Rename func(src, dst string) error
 }
 
 func (h Hooks) fill() Hooks {
@@ -165,6 +167,9 @@ func (h Hooks) fill() Hooks {
 	}
 	if h.CopyTree == nil {
 		h.CopyTree = copyTree
+	}
+	if h.Rename == nil {
+		h.Rename = os.Rename
 	}
 	return h
 }

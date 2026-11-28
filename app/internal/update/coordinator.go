@@ -635,9 +635,6 @@ func (c *Coordinator) CleanOld() {
 	}
 	_ = os.RemoveAll(filepath.Join(c.Root, "helper"))
 	_ = os.RemoveAll(filepath.Join(c.Root, "staging"))
-	if runtime.GOOS == "darwin" {
-		removeStrayBundles(c.Exe)
-	}
 	removeCommits(c.Root)
 	c.removeOldDownloads(filepath.Join(c.Root, "packages"))
 	c.removeOldDownloads(c.Root)

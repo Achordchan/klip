@@ -304,3 +304,65 @@ func TestRunBundlePlanCopiesFromAnotherVolume(t *testing.T) {
 		t.Fatalf("the failure does not name the download: %q", r.alerts)
 	}
 }
+
+// A stray bundle of an earlier update cut short is removed by the next
+// update's helper; a start of Klip (CleanOld) leaves it, as it may be the old
+// bundle the helper that just started it is moving to the backups.
+func TestStrayBundlesAreTheHelpersToRemove(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	stray := filepath.Join(filepath.Dir(r.target), ".Klip-update-0000.app")
+	if err := os.MkdirAll(filepath.Join(stray, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(&Client{Current: "1.0.12"}, t.TempDir(), filepath.Join(r.target, "Contents", "MacOS", "Klip"), func() {})
+	c.CleanOld()
+	if _, err := os.Stat(stray); err != nil {
+		t.Fatal("a start of Klip removed a bundle beside it")
+	}
+	if err := RunPlan(r.plan, r.hooks(t, func(string) error { return nil })); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.leftovers(t)) != 0 {
+		t.Fatalf("left %q", r.leftovers(t))
+	}
+}
+
+// The backups on another volume: the old bundle is copied there whole, and
+// only then removed beside the program.
+func TestOldBundleIsCopiedToBackupsOnAnotherVolume(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	h := r.hooks(t, func(string) error { return nil })
+	h.Rename = func(src, dst string) error {
+		if strings.HasPrefix(dst, r.backup) {
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: errors.New("cross-device link")}
+		}
+		return os.Rename(src, dst)
+	}
+	if err := RunPlan(r.plan, h); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(r.backup, "Klip.app")
+	if bundleVersion(t, kept) != "1.0.12" || verifySignature(kept) != nil || len(r.leftovers(t)) != 0 {
+		t.Fatalf("old bundle not copied whole to the backups, or left beside: %q", r.leftovers(t))
+	}
+}
+
+// A volume without the atomic swap: refused, nothing renamed.
+func TestSwapWithoutAtomicSwapIsRefused(t *testing.T) {
+	needMac(t)
+	old := renameSwap
+	renameSwap = func(string, string) error { return errNotSupported }
+	defer func() { renameSwap = old }()
+	a, b := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(a, "a"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := swapPaths(a, b); err == nil {
+		t.Fatal("swapped without the atomic swap")
+	}
+	if _, err := os.Stat(filepath.Join(a, "a")); err != nil {
+		t.Fatal("renamed all the same")
+	}
+}

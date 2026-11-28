@@ -9,7 +9,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // The update of macOS. The program there is an application bundle,
@@ -147,7 +146,12 @@ func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
 	beside := filepath.Join(filepath.Dir(target), ".Klip-update-"+hex.EncodeToString(nonce[:])+".app")
-	if err := os.Rename(p.NewBundle, beside); err != nil {
+	// What an earlier update cut short left beside the program (a new bundle
+	// never swapped in, an old one swapped out and not moved to the backups)
+	// goes now. Only the helper does this, before it makes its own: a start of
+	// Klip could take the old bundle of the update that just started it.
+	removeStrayBundles(target)
+	if err := h.Rename(p.NewBundle, beside); err != nil {
 		// Another volume (the data was moved elsewhere): a copy, which keeps
 		// the modes, links and attributes of every file.
 		lg.say("move beside the program failed (" + err.Error() + "), copying")
@@ -179,19 +183,39 @@ func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
 		return lerr
 	}
 	lg.say("new program started")
-	// The old bundle is kept as the backup of this update (CleanOld keeps the
-	// newest); one that cannot be moved there is removed.
-	keep := filepath.Join(p.BackupDir, "Klip.app")
-	if err := os.MkdirAll(p.BackupDir, 0o755); err == nil {
-		err = os.Rename(beside, keep)
-		if err == nil {
-			lg.say("old bundle kept at " + keep)
-			return nil
-		}
-		lg.say("cannot keep the old bundle: " + err.Error())
-	}
-	_ = os.RemoveAll(beside)
+	keepOldBundle(beside, p.BackupDir, h, lg)
 	return nil
+}
+
+// keepOldBundle moves the old bundle into the backup of this update
+// (CleanOld keeps the newest). On another volume (the data was moved) it is
+// copied, checked against its signature, and only then removed beside the
+// program. One that cannot be kept stays where it is, hidden: the next
+// update removes it before it begins.
+func keepOldBundle(old, backupDir string, h Hooks, lg logger) {
+	keep := filepath.Join(backupDir, "Klip.app")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		lg.say("cannot keep the old bundle: " + err.Error())
+		return
+	}
+	err := h.Rename(old, keep)
+	if err == nil {
+		lg.say("old bundle kept at " + keep)
+		return
+	}
+	lg.say("move of the old bundle failed (" + err.Error() + "), copying")
+	if err = h.CopyTree(old, keep); err == nil {
+		err = verifySignature(keep)
+	}
+	if err != nil {
+		_ = os.RemoveAll(keep)
+		lg.say("cannot keep the old bundle: " + err.Error())
+		return
+	}
+	if err := os.RemoveAll(old); err != nil {
+		lg.say("old bundle copied, but not removed beside the program: " + err.Error())
+	}
+	lg.say("old bundle kept at " + keep)
 }
 
 // checkBundleDir says that path is a folder that is no link.
@@ -207,16 +231,13 @@ func checkBundleDir(path string) error {
 }
 
 // removeStrayBundles removes what an update cut short left beside the
-// program: a new bundle that was never swapped in, or an old one swapped
-// out and not yet moved to the backups. Neither is the program.
-func removeStrayBundles(exe string) {
-	app, ok := AppBundle(exe)
-	if !ok {
-		return
-	}
+// bundle app: a new bundle that was never swapped in, or an old one swapped
+// out and not moved to the backups. Neither is the program. Called by the
+// helper only, which runs one at a time and before it makes its own.
+func removeStrayBundles(app string) {
 	old, _ := filepath.Glob(filepath.Join(filepath.Dir(app), ".Klip-update-*.app"))
 	for _, d := range old {
-		if st, err := os.Lstat(d); err == nil && st.IsDir() && time.Since(st.ModTime()) > time.Minute {
+		if st, err := os.Lstat(d); err == nil && st.IsDir() {
 			_ = os.RemoveAll(d)
 		}
 	}

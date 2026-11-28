@@ -58,6 +58,11 @@ func (m *Model) View(c *ui.Context) {
 				}
 			})
 			ui.Tabs(c, &m.tab, "通用", "内容", "货架", "云同步").TextColor(p.Text)
+			if m.recording && m.tab != 0 {
+				// The recorder is on the general page: away from it, nothing
+				// would end the wait, and the shortcut would stay let go.
+				m.stopRecording()
+			}
 			ui.Scroll(c).Grow(1).Children(func() {
 				ui.Column(c).FillWidth().Padding(12, 0, 8).Gap(14).Children(func() {
 					switch m.tab {

@@ -665,3 +665,23 @@ func TestShortcutRecorder(t *testing.T) {
 		t.Fatalf("the default recorded: %q", r.m.v.GlobalShortcut)
 	}
 }
+
+// Recording, then another page: the recording ends and the shortcut is
+// taken back, as nothing on that page would end it.
+func TestShortcutRecordingEndsOnAnotherTab(t *testing.T) {
+	r := newRig(t, "")
+	r.host.shortcut = "Ctrl+Alt+2"
+	old := goos
+	goos = "windows"
+	defer func() { goos = old }()
+	r.tt.Frame()
+	r.click("Ctrl+Alt+2")
+	if !r.m.recording {
+		t.Fatal("not recording")
+	}
+	r.click("内容")
+	r.tt.Frame()
+	if r.m.recording || len(r.host.suspended) != 2 || r.host.suspended[1] {
+		t.Fatalf("recording %v, suspended %v", r.m.recording, r.host.suspended)
+	}
+}

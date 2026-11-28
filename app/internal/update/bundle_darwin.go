@@ -5,7 +5,6 @@ package update
 import (
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -40,22 +39,22 @@ func verifySignature(app string) error {
 	return nil
 }
 
-// swapPaths exchanges two folders in one step (APFS). A volume without the
-// swap (HFS+) gets two renames, the old one put back if the second fails.
+// renameSwap is renamex_np with RENAME_SWAP; tests make it unsupported.
+var renameSwap = func(a, b string) error { return unix.RenamexNp(a, b, unix.RENAME_SWAP) }
+
+// errNoAtomicSwap is a volume that cannot exchange two folders in one step.
+var errNoAtomicSwap = errors.New("the volume of the program cannot swap folders in one step (not APFS); update by hand")
+
+// swapPaths exchanges two folders in one step (APFS). A volume without it
+// (HFS+, a network share) is refused: done with two renames, a stop between
+// them would leave no program at its place, and nothing could start to put
+// it back. The update is then one to install by hand.
 func swapPaths(a, b string) error {
-	err := unix.RenamexNp(a, b, unix.RENAME_SWAP)
-	if err == nil || !(errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL)) {
-		return err
+	err := renameSwap(a, b)
+	if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL) {
+		return errNoAtomicSwap
 	}
-	tmp := b + ".swap"
-	if err := os.Rename(b, tmp); err != nil {
-		return err
-	}
-	if err := os.Rename(a, b); err != nil {
-		_ = os.Rename(tmp, b)
-		return err
-	}
-	return os.Rename(tmp, a)
+	return err
 }
 
 // openApp starts a bundle as the Finder does.
