@@ -71,15 +71,67 @@ async function requireUser(request: Request, env: Env): Promise<db.UserRow> {
   return user;
 }
 
-async function requireAdmin(request: Request, env: Env): Promise<{ email: string; authType: string; accessTokenExpiresAt: string | null }> {
+type AdminSession = { email: string; authType: string; accessTokenExpiresAt: string | null; usingPreset: boolean };
+
+/** 管理员密码的哈希和校验放在这个 DO 里做（Worker 里 CPU 不够，见 README）。它不存任何东西。 */
+function adminStub(env: Env) {
+  return env.USER.get(env.USER.idFromName("klip-admin-account"));
+}
+
+/** 后台登录名：邮箱或任意不含空白的名字，不区分大小写。 */
+function normalizeAdminLogin(value: unknown): string {
+  return normalizeEmail(value);
+}
+
+function isValidAdminLogin(login: string): boolean {
+  return login.length >= 1 && login.length <= 100 && !/[\s\x00-\x1f\x7f]/.test(login);
+}
+
+/** 预设账号（没有 admin_account 那一行）签发的令牌上的 generation。随机生成的 generation 不会等于它。 */
+const PRESET_ADMIN_GENERATION = "preset";
+
+async function requireAdmin(request: Request, env: Env): Promise<AdminSession> {
   const token = bearer(request);
   if (!token) throw new HttpFailure(httpError(401));
-  const adminEmail = normalizeEmail(env.ADMIN_EMAIL);
-  if (env.ADMIN_KEY && token === env.ADMIN_KEY) return { email: adminEmail || "admin", authType: "legacy-key", accessTokenExpiresAt: null };
+  const { account, epoch } = await db.getAdminAuthState(env);
+  const adminLogin = account ? account.login : normalizeAdminLogin(env.ADMIN_EMAIL);
+  if (env.ADMIN_KEY && token === env.ADMIN_KEY) {
+    return { email: adminLogin || "admin", authType: "legacy-key", accessTokenExpiresAt: null, usingPreset: !account };
+  }
   const claims = await verifyJwt(token, env.AUTH_SIGNING_KEY, { audience: ADMIN_AUDIENCE, issuer: env.AUTH_ISSUER, leewaySeconds: TOKEN_LEEWAY_SECONDS });
   if (!claims || str(claims.role).trim().toLowerCase() !== "admin") throw new HttpFailure(httpError(401));
+  // 令牌要签给现在这个账号（generation 对得上），而且签发时核对密码读到的纪元就是现在的纪元。
+  // 纪元管的是：找回密码删掉 admin_account 之后，改账号之前（包括和改账号同时）签发的旧令牌不会重新生效。
+  if (claims.gen !== (account?.generation ?? PRESET_ADMIN_GENERATION)) throw new HttpFailure(httpError(401));
+  if (claims.epoch !== epoch) throw new HttpFailure(httpError(401));
   const exp = typeof claims.exp === "number" ? new Date(claims.exp * 1000).toISOString() : null;
-  return { email: normalizeEmail(claims.email) || adminEmail || "admin", authType: "password", accessTokenExpiresAt: exp };
+  return { email: adminLogin || "admin", authType: "password", accessTokenExpiresAt: exp, usingPreset: !account };
+}
+
+/** generation 和 epoch 都要用核对密码时一起读到的值，不能事后再读。 */
+async function adminTokenFor(env: Env, login: string, generation: string, epoch: string) {
+  const now = Date.now();
+  const iat = Math.floor(now / 1000);
+  const expires = now + ADMIN_TOKEN_HOURS * HOUR_MS;
+  const accessToken = await signJwt(
+    { sub: "admin", email: login, role: "admin", gen: generation, epoch, iss: env.AUTH_ISSUER, aud: ADMIN_AUDIENCE, nbf: iat, iat, exp: Math.floor(expires / 1000) },
+    env.AUTH_SIGNING_KEY,
+  );
+  return { accessToken, accessTokenExpiresAt: new Date(expires).toISOString(), email: login };
+}
+
+/** 核对管理员登录名和密码。账号改过就按 D1 里的，没改过按 ADMIN_EMAIL / ADMIN_PASSWORD（预设账号）。 */
+async function checkAdminCredentials(
+  env: Env, login: string, password: string,
+): Promise<{ ok: boolean; account: db.AdminAccountRow | null; epoch: string; configured: boolean }> {
+  const { account, epoch } = await db.getAdminAuthState(env);
+  if (account) {
+    const ok = login === account.login && password !== "" && (await adminStub(env).verifyPassword(account.password_hash, password));
+    return { ok, account, epoch, configured: true };
+  }
+  const presetLogin = normalizeAdminLogin(env.ADMIN_EMAIL);
+  if (!presetLogin || !env.ADMIN_PASSWORD) return { ok: false, account: null, epoch, configured: false };
+  return { ok: login === presetLogin && password === env.ADMIN_PASSWORD, account: null, epoch, configured: true };
 }
 
 async function accessTokenFor(env: Env, userId: string, email: string) {
@@ -438,17 +490,31 @@ const syncEvents: Handler = async (req, env, ctx) => {
 const adminLogin: Handler = async (req, env) => {
   const p = await readJson(req);
   if (!p) return errorJson(400, "invalid request");
-  const adminEmail = normalizeEmail(env.ADMIN_EMAIL);
-  if (!adminEmail || !env.ADMIN_PASSWORD) return errorJson(503, "admin password login not configured");
-  if (normalizeEmail(p.email) !== adminEmail || str(p.password) !== env.ADMIN_PASSWORD) return httpError(401);
-  const now = Date.now();
-  const iat = Math.floor(now / 1000);
-  const expires = now + ADMIN_TOKEN_HOURS * HOUR_MS;
-  const accessToken = await signJwt(
-    { sub: "admin", email: adminEmail, role: "admin", iss: env.AUTH_ISSUER, aud: ADMIN_AUDIENCE, nbf: iat, iat, exp: Math.floor(expires / 1000) },
-    env.AUTH_SIGNING_KEY,
-  );
-  return json({ accessToken, accessTokenExpiresAt: new Date(expires).toISOString(), email: adminEmail });
+  const login = normalizeAdminLogin(p.email ?? p.login);
+  const check = await checkAdminCredentials(env, login, str(p.password));
+  if (!check.configured) return errorJson(503, "admin password login not configured");
+  if (!check.ok) return httpError(401);
+  return json({ ...(await adminTokenFor(env, login, check.account?.generation ?? PRESET_ADMIN_GENERATION, check.epoch)), usingPreset: !check.account });
+};
+
+/** 改后台登录名和密码：要输对当前密码。改完之后之前签发的后台令牌全部失效，响应里给一个新令牌。 */
+const adminUpdateAccount: Handler = async (req, env) => {
+  const session = await requireAdmin(req, env);
+  const p = await readJson(req);
+  if (!p) return errorJson(400, "invalid request");
+  const newLogin = normalizeAdminLogin(p.newLogin);
+  const newPassword = str(p.newPassword);
+  if (!isValidAdminLogin(newLogin)) return errorJson(400, "invalid login");
+  if (newPassword.length < 8) return errorJson(400, "password must be at least 8 characters");
+  const check = await checkAdminCredentials(env, normalizeAdminLogin(session.email), str(p.currentPassword));
+  if (!check.ok) return errorJson(400, "current password is incorrect");
+  const hash = await adminStub(env).hashPassword(newPassword);
+  const generation = base64UrlEncode(randomBytes(16));
+  const epoch = base64UrlEncode(randomBytes(16));
+  if (!(await db.replaceAdminAccount(env, check.account?.generation ?? null, newLogin, hash, generation, epoch))) {
+    return errorJson(409, "admin account changed, please sign in again");
+  }
+  return json({ success: true, ...(await adminTokenFor(env, newLogin, generation, epoch)), usingPreset: false });
 };
 
 const adminMe: Handler = async (req, env) => json(await requireAdmin(req, env));
@@ -568,6 +634,7 @@ const ROUTES: Array<[string, RegExp, Handler]> = [
   ["POST", /^\/admin\/user\/tier$/, adminSetTier],
   ["POST", /^\/admin\/user\/reset-password$/, adminResetPassword],
   ["POST", /^\/admin\/user\/reset-storage$/, adminResetStorage],
+  ["POST", /^\/admin\/account$/, adminUpdateAccount],
 ];
 
 export default {

@@ -280,3 +280,54 @@ export async function verifyPasswordCode(env: Env, email: string, purpose: strin
   }
   return "invalid or expired code";
 }
+
+// ---- 后台管理员账号（见 migrations/0002_admin_account.sql） ----
+
+export interface AdminAccountRow {
+  login: string;
+  password_hash: string;
+  generation: string;
+}
+
+export interface AdminAuthState {
+  account: AdminAccountRow | null;
+  /** 后台令牌的纪元，见 migrations/0002_admin_account.sql。 */
+  epoch: string;
+}
+
+/** 从没改过账号时的纪元。随机生成的纪元不会等于它。 */
+export const INITIAL_ADMIN_TOKEN_EPOCH = "initial";
+
+/** 账号和纪元在一个批次里读，两者是同一时刻的。 */
+export async function getAdminAuthState(env: Env): Promise<AdminAuthState> {
+  const [account, policy] = await env.DB.batch([
+    env.DB.prepare("SELECT login,password_hash,generation FROM admin_account WHERE id=1"),
+    env.DB.prepare("SELECT epoch FROM admin_token_policy WHERE id=1"),
+  ]);
+  return {
+    account: (account.results[0] as AdminAccountRow | undefined) ?? null,
+    epoch: (policy.results[0] as { epoch: string } | undefined)?.epoch ?? INITIAL_ADMIN_TOKEN_EPOCH,
+  };
+}
+
+/**
+ * 换成新的账号和密码（新的 generation），同时换一个新的令牌纪元。
+ * expectedGeneration 是读到的 generation（还没有这一行时是 null）：期间别人先改了，就什么都不写，返回 false。
+ * 两条语句在一个批次（事务）里，令牌策略只在账号真的写进去时才更新。
+ */
+export async function replaceAdminAccount(
+  env: Env, expectedGeneration: string | null, login: string, passwordHash: string, generation: string, epoch: string,
+): Promise<boolean> {
+  const now = nowIso();
+  const write = expectedGeneration === null
+    ? env.DB.prepare("INSERT INTO admin_account (id,login,password_hash,generation,updated_at) VALUES (1,?,?,?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(login, passwordHash, generation, now)
+    : env.DB.prepare("UPDATE admin_account SET login=?, password_hash=?, generation=?, updated_at=? WHERE id=1 AND generation=?")
+        .bind(login, passwordHash, generation, now, expectedGeneration);
+  const policy = env.DB.prepare(
+    `INSERT INTO admin_token_policy (id,epoch) SELECT 1, ? WHERE EXISTS (SELECT 1 FROM admin_account WHERE id=1 AND generation=?)
+     ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch`,
+  ).bind(epoch, generation);
+  const [result] = await env.DB.batch([write, policy]);
+  return result.meta.changes === 1;
+}
