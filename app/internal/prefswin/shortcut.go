@@ -37,7 +37,7 @@ func (m *Model) startRecording() {
 		return
 	}
 	m.recording, m.recordFocused = true, false
-	m.Host.SuspendShortcut(true)
+	_ = m.Host.SuspendShortcut(true)
 }
 
 // stopRecording ends the wait, and puts the shortcut in use back.
@@ -46,7 +46,9 @@ func (m *Model) stopRecording() {
 		return
 	}
 	m.recording = false
-	m.Host.SuspendShortcut(false)
+	if err := m.Host.SuspendShortcut(false); err != nil {
+		m.toast(err.Error())
+	}
 }
 
 // recordKey takes a key pressed while recording. Modifiers alone are waited

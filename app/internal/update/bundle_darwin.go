@@ -5,9 +5,11 @@ package update
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -65,20 +67,54 @@ func openApp(app string) error { return run("/usr/bin/open", app) }
 // killed after a while.
 func stopApp(app string) {
 	exe := filepath.Join(app, "Contents", "MacOS", bundleExe)
-	_ = exec.Command("/usr/bin/pkill", "-TERM", "-f", exe).Run()
+	signal := func(sig syscall.Signal) bool {
+		pids := pidsOf(exe)
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, sig)
+		}
+		return len(pids) > 0
+	}
+	if !signal(syscall.SIGTERM) {
+		return
+	}
 	for i := 0; i < 30; i++ {
-		if exec.Command("/usr/bin/pgrep", "-f", exe).Run() != nil {
+		time.Sleep(100 * time.Millisecond)
+		if len(pidsOf(exe)) == 0 {
 			return
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
-	_ = exec.Command("/usr/bin/pkill", "-KILL", "-f", exe).Run()
+	signal(syscall.SIGKILL)
 }
 
-// dirWritable says whether this process may create and rename entries in
-// dir, without writing anything there (inside the bundle a file would break
-// its seal).
-func dirWritable(dir string) bool { return unix.Access(dir, unix.W_OK) == nil }
+// pidsOf lists the processes whose program is exe, the path compared as it
+// is (pgrep and pkill would read it as a pattern: a folder named with
+// parentheses or a dot would not, or would wrongly, match).
+func pidsOf(exe string) []int {
+	out, err := exec.Command("/bin/ps", "-axww", "-o", "pid=,comm=").Output()
+	if err != nil {
+		return nil
+	}
+	return matchPIDs(string(out), exe, os.Getpid())
+}
+
+// canRenameIn says whether this process may rename the entry app of dir and
+// put one of its own beside it: dir writable and, when dir is sticky, app its
+// own. The bundle's own modes do not matter: within one folder a rename does
+// not touch what is inside.
+func canRenameIn(dir, app string) bool {
+	if unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
+		return false
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	if st.Mode()&os.ModeSticky == 0 {
+		return true
+	}
+	var ast unix.Stat_t
+	return unix.Lstat(app, &ast) == nil && int(ast.Uid) == os.Geteuid()
+}
 
 // macAlert shows a message as macOS does, the helper having no window.
 func macAlert(title, msg string) {

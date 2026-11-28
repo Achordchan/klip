@@ -5,6 +5,7 @@ package main
 import (
 	_ "embed"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -572,23 +573,46 @@ func (p *program) switchShortcut(acc string) (commit, abort func(), err error) {
 }
 
 // suspendShortcut lets go of the shortcut in use while the preferences
-// record a new one, and takes it back after.
-func (p *program) suspendShortcut(on bool) {
+// record a new one, and takes it back after. Another program may have taken
+// it meanwhile: then the defaults are tried in turn, and the one in use is
+// what registered (none, when none did), so that the preferences show what
+// works; the error says so.
+func (p *program) suspendShortcut(on bool) error {
 	p.hotkeyMu.Lock()
 	cur := p.hotkey
 	p.hotkeyMu.Unlock()
 	if cur == "" {
-		return
+		return nil
 	}
 	if on {
 		mygo.GlobalShortcut.Unregister(cur)
-		return
+		return nil
 	}
-	if !mygo.GlobalShortcut.IsRegistered(cur) {
-		if err := mygo.GlobalShortcut.Register(cur, p.shortcut); err != nil {
-			log.Printf("shortcut %s: %v", cur, err)
+	if mygo.GlobalShortcut.IsRegistered(cur) {
+		return nil
+	}
+	err := mygo.GlobalShortcut.Register(cur, p.shortcut)
+	if err == nil {
+		return nil
+	}
+	log.Printf("shortcut %s: %v", cur, err)
+	use := ""
+	for _, s := range hotkey.Defaults(runtime.GOOS) {
+		if hotkey.Same(s, cur, runtime.GOOS) {
+			continue
+		}
+		if mygo.GlobalShortcut.Register(s, p.shortcut) == nil {
+			use = s
+			break
 		}
 	}
+	p.hotkeyMu.Lock()
+	p.hotkey = use
+	p.hotkeyMu.Unlock()
+	if use == "" {
+		return errors.New("快捷键已被其他程序占用，请重新设置")
+	}
+	return fmt.Errorf("原来的快捷键已被其他程序占用，已改用 %s", hotkey.Display(use, runtime.GOOS))
 }
 
 // shortcut is the global shortcut: it opens the window near the cursor, also
@@ -644,12 +668,12 @@ func (h host) Preview() (string, bool) { return h.p.preview.Preview() }
 // prefsHost is what the preferences window asks of the program.
 type prefsHost struct{ p *program }
 
-func (h prefsHost) OpenStorage()            { _ = mygo.Shell.OpenPath(h.p.layout.Root) }
-func (h prefsHost) CheckUpdates() func()    { return h.p.checkUpdates }
-func (h prefsHost) SyncNow()                { h.p.app.SyncNow() }
-func (h prefsHost) AccountChanged(in bool)  { h.p.app.AccountChanged(in) }
-func (h prefsHost) Close()                  { h.p.closePreferences() }
-func (h prefsHost) SuspendShortcut(on bool) { h.p.suspendShortcut(on) }
+func (h prefsHost) OpenStorage()                  { _ = mygo.Shell.OpenPath(h.p.layout.Root) }
+func (h prefsHost) CheckUpdates() func()          { return h.p.checkUpdates }
+func (h prefsHost) SyncNow()                      { h.p.app.SyncNow() }
+func (h prefsHost) AccountChanged(in bool)        { h.p.app.AccountChanged(in) }
+func (h prefsHost) Close()                        { h.p.closePreferences() }
+func (h prefsHost) SuspendShortcut(on bool) error { return h.p.suspendShortcut(on) }
 func (h prefsHost) CurrentShortcut() string {
 	h.p.hotkeyMu.Lock()
 	defer h.p.hotkeyMu.Unlock()

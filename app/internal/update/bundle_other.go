@@ -13,5 +13,5 @@ func verifySignature(string) error              { return errNoBundles }
 func swapPaths(string, string) error            { return errNoBundles }
 func openApp(string) error                      { return errNoBundles }
 func stopApp(string)                            {}
-func dirWritable(string) bool                   { return false }
+func canRenameIn(string, string) bool           { return false }
 func macAlert(string, string)                   {}

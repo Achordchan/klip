@@ -228,6 +228,27 @@ func keepOldBundle(old, backupDir string, h Hooks, lg logger) {
 	lg.say("old bundle kept at " + keep)
 }
 
+// matchPIDs reads the lines "pid program" of ps and keeps the processes
+// whose program is exe exactly, never self.
+func matchPIDs(ps, exe string, self int) []int {
+	var pids []int
+	for _, line := range strings.Split(ps, "\n") {
+		line = strings.TrimSpace(line)
+		cut := strings.IndexByte(line, ' ')
+		if cut < 0 {
+			continue
+		}
+		var pid int
+		if _, err := fmt.Sscanf(line[:cut], "%d", &pid); err != nil || pid == self || pid <= 0 {
+			continue
+		}
+		if strings.TrimSpace(line[cut+1:]) == exe {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
 // checkBundleDir says that path is a folder that is no link.
 func checkBundleDir(path string) error {
 	st, err := os.Lstat(path)

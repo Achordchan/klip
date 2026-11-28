@@ -392,9 +392,10 @@ func (c *Coordinator) installDirWritable() bool {
 		return true
 	}
 	if app, mac := c.macBundle(); mac {
-		// The bundle and the folder it is in: the swap renames both. Nothing is
-		// written to look, as a file inside the bundle would break its seal.
-		return dirWritable(filepath.Dir(app)) && dirWritable(app)
+		// What the swap needs: entries of the bundle's folder renamed, the
+		// bundle and one beside it of the same folder. Nothing is written to
+		// look, as a file inside the bundle would break its seal.
+		return canRenameIn(filepath.Dir(app), app)
 	}
 	dir := filepath.Dir(c.Exe)
 	f, err := os.CreateTemp(dir, ".klip-write-test-*")

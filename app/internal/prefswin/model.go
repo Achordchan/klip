@@ -31,8 +31,9 @@ type Host interface {
 	// CurrentShortcut is the global shortcut that works now, "" for none.
 	CurrentShortcut() string
 	// SuspendShortcut lets go of the global shortcut while one is recorded
-	// (true), and takes it back (false).
-	SuspendShortcut(on bool)
+	// (true), and takes it back (false). Taking it back fails when another
+	// program took it meanwhile: the error says what works now.
+	SuspendShortcut(on bool) error
 }
 
 // Model is the state of the window.

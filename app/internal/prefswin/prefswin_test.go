@@ -1,6 +1,7 @@
 package prefswin
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,10 +32,17 @@ type fakeHost struct {
 	accountEvents         []bool
 	shortcut              string // the global shortcut in use
 	suspended             []bool // SuspendShortcut calls
+	resumeErr             error  // what taking the shortcut back says
 }
 
 func (h *fakeHost) CurrentShortcut() string { return h.shortcut }
-func (h *fakeHost) SuspendShortcut(on bool) { h.suspended = append(h.suspended, on) }
+func (h *fakeHost) SuspendShortcut(on bool) error {
+	h.suspended = append(h.suspended, on)
+	if !on && h.resumeErr != nil {
+		return h.resumeErr
+	}
+	return nil
+}
 
 func (h *fakeHost) OpenStorage()           { h.storage++ }
 func (h *fakeHost) CheckUpdates() func()   { return h.updates }
@@ -683,5 +691,23 @@ func TestShortcutRecordingEndsOnAnotherTab(t *testing.T) {
 	r.tt.Frame()
 	if r.m.recording || len(r.host.suspended) != 2 || r.host.suspended[1] {
 		t.Fatalf("recording %v, suspended %v", r.m.recording, r.host.suspended)
+	}
+}
+
+// Taking the shortcut back after recording fails (another program took it):
+// what works now is said.
+func TestShortcutTakenWhileRecordingIsSaid(t *testing.T) {
+	r := newRig(t, "")
+	r.host.shortcut = "Ctrl+Alt+2"
+	r.host.resumeErr = errors.New("原来的快捷键已被其他程序占用，已改用 Ctrl+Alt+Shift+2")
+	old := goos
+	goos = "windows"
+	defer func() { goos = old }()
+	r.tt.Frame()
+	r.click("Ctrl+Alt+2")
+	r.tt.Key(0, ui.KeyEscape)
+	r.tt.Frame()
+	if r.m.toastMsg != r.host.resumeErr.Error() {
+		t.Fatalf("toast %q", r.m.toastMsg)
 	}
 }

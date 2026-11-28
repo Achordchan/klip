@@ -239,7 +239,13 @@ type rollbackItem struct {
 // and starts the old program. It returns the error.
 func RunPlan(p Plan, h Hooks) error {
 	h = h.fill()
-	release, lockErr := holdUpdateExclusion()
+	// The lock of a bundle is the installation's, shared by every account that
+	// may replace it; the lock of a package is the helper's user's.
+	lockDir := ""
+	if p.NewBundle != "" {
+		lockDir = filepath.Dir(p.InstallDir)
+	}
+	release, lockErr := holdUpdateExclusion(lockDir)
 	if lockErr != nil {
 		return lockErr
 	}
@@ -257,7 +263,7 @@ func RunPlan(p Plan, h Hooks) error {
 		err := launch(path)
 		if err != nil {
 			var lockErr error
-			release, lockErr = holdUpdateExclusion()
+			release, lockErr = holdUpdateExclusion(lockDir)
 			if lockErr != nil {
 				return fmt.Errorf("launch: %v; update exclusion: %w", err, lockErr)
 			}
@@ -806,7 +812,7 @@ func CleanLegacy(installDir, installedManifest string) ([]string, error) {
 // caller must exit with the code.
 func HelperMain(args []string, h Hooks) (handled bool, code int) {
 	if len(args) >= 4 && args[1] == "--recover-update" {
-		release, err := holdUpdateExclusion()
+		release, err := holdUpdateExclusion("")
 		if err != nil {
 			return true, 1
 		}

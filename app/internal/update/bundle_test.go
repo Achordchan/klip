@@ -409,11 +409,11 @@ func TestRunBundlePlanWaitsForTheNewVersion(t *testing.T) {
 // lock held and changes nothing.
 func TestBundleHelpersAreOneAtATime(t *testing.T) {
 	needMac(t)
-	release, err := holdUpdateExclusion()
+	r := newBundleRig(t)
+	release, err := holdUpdateExclusion(filepath.Dir(r.target))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newBundleRig(t)
 	err = RunPlan(r.plan, r.hooks(t, func(string) error { return nil }))
 	release()
 	if !errors.Is(err, errUpdateBusy) || bundleVersion(t, r.target) != "1.0.12" || len(r.opened) != 0 {
@@ -421,5 +421,38 @@ func TestBundleHelpersAreOneAtATime(t *testing.T) {
 	}
 	if err := RunPlan(r.plan, r.hooks(t, func(string) error { return nil })); err != nil {
 		t.Fatalf("the lock was not given back: %v", err)
+	}
+}
+
+// The processes of a program are told by its path as it is: a folder with
+// parentheses, or a dot that a pattern would take for any character.
+func TestMatchPIDsIsLiteral(t *testing.T) {
+	exe := "/Volumes/External (SSD)/Applications/Klip.app/Contents/MacOS/Klip"
+	ps := "  12 " + exe + "\n  13 /Volumes/External (SSD)/Applications/KlipXapp/Contents/MacOS/Klip\n  14 " + exe + "\n" +
+		"  15 /Applications/Klip.app/Contents/MacOS/Klip\n  16 " + exe + "-helper\n"
+	if got := matchPIDs(ps, exe, 14); len(got) != 1 || got[0] != 12 {
+		t.Fatalf("%v", got)
+	}
+}
+
+// Replacing a bundle needs its folder, not the bundle itself, writable; and
+// in a sticky folder, the bundle must be this user's.
+func TestCanRenameIn(t *testing.T) {
+	needMac(t)
+	dir := t.TempDir()
+	app := makeBundle(t, dir, "1.0.12", BundleID)
+	if err := os.Chmod(app, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(app, 0o755)
+	if !canRenameIn(dir, app) {
+		t.Fatal("a read-only bundle in a writable folder can be replaced")
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o755)
+	if canRenameIn(dir, app) {
+		t.Fatal("a folder that cannot be written")
 	}
 }
