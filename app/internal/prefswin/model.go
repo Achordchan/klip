@@ -28,6 +28,11 @@ type Host interface {
 	AccountChanged(signedIn bool)
 	// Close hides the window.
 	Close()
+	// CurrentShortcut is the global shortcut that works now, "" for none.
+	CurrentShortcut() string
+	// SuspendShortcut lets go of the global shortcut while one is recorded
+	// (true), and takes it back (false).
+	SuspendShortcut(on bool)
 }
 
 // Model is the state of the window.
@@ -54,10 +59,14 @@ type Model struct {
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 
-	tab          int
-	v            prefs.View
-	observed     prefs.View
-	confirmClose bool
+	tab       int
+	recording bool // the shortcut recorder waits for a combination
+	// recordFocused: the recorder has had the focus since it started, so
+	// losing it ends the recording.
+	recordFocused bool
+	v             prefs.View
+	observed      prefs.View
+	confirmClose  bool
 	// quitAfter, while the unsaved dialog is up for a quit, finishes the quit
 	// once the edits are saved or discarded (RequestQuit).
 	quitAfter func()
@@ -118,6 +127,7 @@ func (m *Model) takeToasts() []string {
 // Open is for each time the window is shown: it reads the settings again,
 // and, when signed in, asks the server about the plan.
 func (m *Model) Open() {
+	m.stopRecording()
 	m.v = m.Prefs.CurrentView()
 	m.observed = m.v
 	m.syncThemePreview()

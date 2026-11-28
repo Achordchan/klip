@@ -280,6 +280,9 @@ type Prepared struct {
 	StagingPath     string
 	PackageManifest string
 	Manifest        *PackageManifest
+	// AppBundle is the new Klip.app of a macOS package (prepareBundle); the
+	// package has then no file list.
+	AppBundle string
 }
 
 // DownloadPackage fetches the zip, unpacks it into a new folder under
@@ -299,6 +302,9 @@ func (c *Client) DownloadPackage(ctx context.Context, info Info, updateRoot stri
 	zipPath := filepath.Join(pkgDir, "maccy-"+info.Version+"-"+info.PackageRuntime+".zip")
 	if err := c.download(ctx, info.PackageURL, zipPath, info.PackageSHA256, info.PackageSize, progress); err != nil {
 		return nil, err
+	}
+	if isMacRuntime(info.PackageRuntime) {
+		return prepareBundle(info, zipPath, stagingRoot)
 	}
 	return PreparePackage(info, zipPath, stagingRoot)
 }

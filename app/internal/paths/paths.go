@@ -12,8 +12,17 @@ import (
 // Layout is the data folder and what is in it.
 type Layout struct{ Root string }
 
+// TestRoot, set at build time (-X klip/internal/paths.TestRoot=...) by the
+// end-to-end test of updates, is the data folder in place of the user's: the
+// version an update starts gets no environment of the test's, so the folder
+// is built in. Empty in every release.
+var TestRoot string
+
 // Default returns the data folder of this platform.
 func Default() (Layout, error) {
+	if TestRoot != "" {
+		return Layout{TestRoot}, nil
+	}
 	switch runtime.GOOS {
 	case "windows":
 		base := os.Getenv("LOCALAPPDATA")

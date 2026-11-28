@@ -1,0 +1,306 @@
+package update
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAppBundle(t *testing.T) {
+	for exe, want := range map[string]string{
+		"/Applications/Klip.app/Contents/MacOS/Klip":                                "/Applications/Klip.app",
+		"/Users/me/Applications/Klip.app/Contents/MacOS/Klip":                       "/Users/me/Applications/Klip.app",
+		"/private/var/folders/x/AppTranslocation/AB/d/Klip.app/Contents/MacOS/Klip": "",
+		"/tmp/go-build123/b001/exe/klip":                                            "",
+		"/Applications/Klip/Contents/MacOS/Klip":                                    "",
+		"":                                                                          "",
+	} {
+		got, ok := AppBundle(exe)
+		if got != want || ok != (want != "") {
+			t.Errorf("AppBundle(%q) = %q, %v; want %q", exe, got, ok, want)
+		}
+	}
+	if !selfUpdates("windows", `C:\Klip\Klip.exe`) || !selfUpdates("darwin", "/Applications/Klip.app/Contents/MacOS/Klip") ||
+		selfUpdates("darwin", "/tmp/go-build/klip") || selfUpdates("linux", "/opt/klip/klip") {
+		t.Fatal("selfUpdates")
+	}
+}
+
+func needMac(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("application bundles are macOS")
+	}
+}
+
+// makeBundle makes a Klip.app of version in dir, signed ad hoc as the
+// release is, whose program writes its version to marker when started.
+func makeBundle(t *testing.T, dir, version, id string) string {
+	t.Helper()
+	app := filepath.Join(dir, "Klip.app")
+	if err := os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", "Klip"), []byte("#!/bin/sh\necho "+version+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>` + id + `</string>
+<key>CFBundleExecutable</key><string>Klip</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>` + version + `</string>
+</dict></plist>
+`
+	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/usr/bin/codesign", "--force", "--deep", "--sign", "-", app).CombinedOutput(); err != nil {
+		t.Fatalf("codesign: %v %s", err, out)
+	}
+	return app
+}
+
+func zipBundle(t *testing.T, app string) string {
+	t.Helper()
+	z := filepath.Join(t.TempDir(), "Klip.zip")
+	if out, err := exec.Command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, z).CombinedOutput(); err != nil {
+		t.Fatalf("ditto: %v %s", err, out)
+	}
+	return z
+}
+
+func bundleVersion(t *testing.T, app string) string {
+	t.Helper()
+	v, err := plistValue(app, "CFBundleShortVersionString")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestPrepareBundle(t *testing.T) {
+	needMac(t)
+	good := zipBundle(t, makeBundle(t, t.TempDir(), "1.0.13", BundleID))
+	prep, err := prepareBundle(Info{Version: "1.0.13"}, good, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundleVersion(t, prep.AppBundle) != "1.0.13" || prep.Manifest != nil {
+		t.Fatalf("%+v", prep)
+	}
+	st, err := os.Stat(filepath.Join(prep.AppBundle, "Contents", "MacOS", "Klip"))
+	if err != nil || st.Mode().Perm()&0o100 == 0 {
+		t.Fatalf("the program lost its mode: %v %v", st.Mode(), err)
+	}
+
+	for name, z := range map[string]string{
+		"another version": good,
+		"another app":     zipBundle(t, makeBundle(t, t.TempDir(), "1.0.14", "com.example.other")),
+	} {
+		root := t.TempDir()
+		if _, err := prepareBundle(Info{Version: "1.0.14"}, z, root); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if ents, _ := os.ReadDir(root); len(ents) != 0 {
+			t.Errorf("%s: staging left behind", name)
+		}
+	}
+
+	// Changed after it was signed: the signature says so.
+	app := makeBundle(t, t.TempDir(), "1.0.15", BundleID)
+	if err := os.WriteFile(filepath.Join(app, "Contents", "MacOS", "Klip"), []byte("#!/bin/sh\necho evil\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBundle(Info{Version: "1.0.15"}, zipBundle(t, app), t.TempDir()); err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("a damaged bundle: %v", err)
+	}
+}
+
+type bundleRig struct {
+	target, staged, backup, result string
+	opened                         []string
+	alerts                         []string
+	plan                           Plan
+}
+
+func newBundleRig(t *testing.T) *bundleRig {
+	t.Helper()
+	apps := t.TempDir()
+	r := &bundleRig{}
+	r.target = makeBundle(t, apps, "1.0.12", BundleID)
+	r.staged = makeBundle(t, t.TempDir(), "1.0.13", BundleID)
+	root := t.TempDir()
+	r.backup = filepath.Join(root, "backups", "1.0.13-x")
+	r.result = filepath.Join(root, "result.json")
+	r.plan = Plan{InstallDir: r.target, NewBundle: r.staged, BackupDir: r.backup, LogPath: filepath.Join(root, "log.txt"),
+		Version: "1.0.13", ResultPath: r.result}
+	return r
+}
+
+func (r *bundleRig) hooks(t *testing.T, open func(app string) error) Hooks {
+	return Hooks{
+		WaitExit: func(int, time.Duration) bool { return true },
+		Sleep:    func(time.Duration) {},
+		OpenApp: func(app string) error {
+			r.opened = append(r.opened, bundleVersion(t, app))
+			return open(app)
+		},
+		Alert: func(title, msg string) { r.alerts = append(r.alerts, title+": "+msg) },
+	}
+}
+
+func (r *bundleRig) leftovers(t *testing.T) []string {
+	t.Helper()
+	m, _ := filepath.Glob(filepath.Join(filepath.Dir(r.target), ".Klip-update-*"))
+	return m
+}
+
+func TestRunBundlePlanSwapsAndKeepsTheOld(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	if err := RunPlan(r.plan, r.hooks(t, func(string) error { return nil })); err != nil {
+		t.Fatal(err)
+	}
+	if bundleVersion(t, r.target) != "1.0.13" || bundleVersion(t, filepath.Join(r.backup, "Klip.app")) != "1.0.12" {
+		t.Fatal("not swapped, or the old one not kept")
+	}
+	if err := verifySignature(r.target); err != nil {
+		t.Fatalf("the new bundle is not whole: %v", err)
+	}
+	res, _ := ReadResult(r.result)
+	if res == nil || !res.OK || len(r.opened) != 1 || r.opened[0] != "1.0.13" || len(r.alerts) != 0 || len(r.leftovers(t)) != 0 {
+		t.Fatalf("result %+v, opened %q, alerts %q, left %q", res, r.opened, r.alerts, r.leftovers(t))
+	}
+}
+
+func TestRunBundlePlanSwapsBackWhenTheNewOneDoesNotStart(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	err := RunPlan(r.plan, r.hooks(t, func(app string) error {
+		if v, _ := plistValue(app, "CFBundleShortVersionString"); v == "1.0.13" {
+			return errors.New("cannot be opened")
+		}
+		return nil
+	}))
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if bundleVersion(t, r.target) != "1.0.12" || len(r.leftovers(t)) != 0 {
+		t.Fatalf("old one not back: %s, left %q", bundleVersion(t, r.target), r.leftovers(t))
+	}
+	res, _ := ReadResult(r.result)
+	if res == nil || res.OK || !res.RolledBack || strings.Join(r.opened, ",") != "1.0.13,1.0.12" || len(r.alerts) != 1 {
+		t.Fatalf("result %+v, opened %q, alerts %q", res, r.opened, r.alerts)
+	}
+}
+
+func TestRunBundlePlanSwapFailureChangesNothing(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	h := r.hooks(t, func(string) error { return nil })
+	h.Swap = func(a, b string) error { return errors.New("operation not permitted") }
+	r.plan.Quiet = true
+	if err := RunPlan(r.plan, h); err == nil {
+		t.Fatal("no error")
+	}
+	if bundleVersion(t, r.target) != "1.0.12" || len(r.leftovers(t)) != 0 {
+		t.Fatal("changed")
+	}
+	res, _ := ReadResult(r.result)
+	// Quiet: nothing is shown, the old version is started again (quietly).
+	if res == nil || res.OK || !res.RolledBack || strings.Join(r.opened, ",") != "1.0.12" || len(r.alerts) != 0 {
+		t.Fatalf("result %+v, opened %q, alerts %q", res, r.opened, r.alerts)
+	}
+}
+
+// A quiet install whose program exited without committing to it (the user
+// quit it) changes nothing and starts nothing.
+func TestRunBundlePlanNeedsTheCommit(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	r.plan.Quiet, r.plan.CommitFile = true, filepath.Join(t.TempDir(), "commit.json")
+	if err := RunPlan(r.plan, r.hooks(t, func(string) error { return nil })); !errors.Is(err, errNotCommitted) {
+		t.Fatalf("err %v", err)
+	}
+	if bundleVersion(t, r.target) != "1.0.12" || len(r.opened) != 0 {
+		t.Fatal("installed without the commit")
+	}
+}
+
+// The coordinator of a Mac: the bundle's folder decides whether it updates
+// by itself, nothing is written to find out, and the helper is given the
+// plan of a bundle.
+func TestCoordinatorOfABundle(t *testing.T) {
+	needMac(t)
+	apps := t.TempDir()
+	app := makeBundle(t, apps, "1.0.12", BundleID)
+	exe := filepath.Join(app, "Contents", "MacOS", "Klip")
+	var planPath string
+	c := NewCoordinator(&Client{Current: "1.0.12"}, t.TempDir(), exe, func() {})
+	c.StartHelper = func(_, plan string) error { planPath = plan; return nil }
+	if !c.Supported || !c.installDirWritable() {
+		t.Fatal("a bundle in a folder of the user's is updated by itself")
+	}
+	before, _ := os.ReadDir(filepath.Join(app, "Contents", "MacOS"))
+	staged := makeBundle(t, t.TempDir(), "1.0.13", BundleID)
+	if err := c.startPackage(&Prepared{Version: "1.0.13", AppBundle: staged}, ""); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ReadPlan(planPath)
+	if err != nil || p.InstallDir != app || p.NewBundle != staged || p.Quiet {
+		t.Fatalf("%+v %v", p, err)
+	}
+	after, _ := os.ReadDir(filepath.Join(app, "Contents", "MacOS"))
+	if len(after) != len(before) {
+		t.Fatal("something was written into the bundle")
+	}
+
+	// A folder this user may not change: no update by itself, and a
+	// mandatory one does not shut the program.
+	if err := os.Chmod(apps, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(apps, 0o755)
+	if c.installDirWritable() {
+		t.Fatal("a read-only folder taken for writable")
+	}
+	c.state.Info = &Info{Version: "1.0.13", Mandatory: true, PackageKind: "zip", PackageRuntime: CurrentRuntime(), PackageURL: "https://x/y.zip", PackageSHA256: "AA"}
+	if c.MustUpdate() != nil || c.autoEligible(c.state.Info) {
+		t.Fatal("a Mac that cannot be updated is held to it")
+	}
+}
+
+// The new bundle on another volume (it cannot be moved, only read): it is
+// copied beside the program, whole, and swapped in; a failure names the
+// download.
+func TestRunBundlePlanCopiesFromAnotherVolume(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	parent := filepath.Dir(r.staged)
+	if err := os.Chmod(parent, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(parent, 0o755)
+	if err := RunPlan(r.plan, r.hooks(t, func(string) error { return nil })); err != nil {
+		t.Fatal(err)
+	}
+	if bundleVersion(t, r.target) != "1.0.13" || verifySignature(r.target) != nil || len(r.leftovers(t)) != 0 {
+		t.Fatal("not copied whole and swapped in")
+	}
+
+	r = newBundleRig(t)
+	r.plan.ManualURL = "https://example.com/Klip-1.0.13-mac-arm64.zip"
+	h := r.hooks(t, func(string) error { return nil })
+	h.Swap = func(a, b string) error { return errors.New("operation not permitted") }
+	_ = RunPlan(r.plan, h)
+	if len(r.alerts) != 1 || !strings.Contains(r.alerts[0], r.plan.ManualURL) {
+		t.Fatalf("the failure does not name the download: %q", r.alerts)
+	}
+}

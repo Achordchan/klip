@@ -45,6 +45,13 @@ type Plan struct {
 	// ResultPath, when set, is where the helper writes how the update went
 	// (InstallResult).
 	ResultPath string `json:"resultPath,omitempty"`
+	// NewBundle, on macOS, is the new Klip.app, unpacked and checked, that
+	// takes the place of InstallDir, which is then the bundle of the program
+	// (runBundlePlan). Empty: the files of a package are laid over InstallDir.
+	NewBundle string `json:"newBundle,omitempty"`
+	// ManualURL, with NewBundle, is the download of the new version, which a
+	// failure names so that it can be installed by hand.
+	ManualURL string `json:"manualUrl,omitempty"`
 	// CommitFile, when set, must exist once the program has exited, or the
 	// helper does nothing: the program writes it at the moment it quits for
 	// the update. A quiet install is set up before that moment is final, and
@@ -117,6 +124,11 @@ type Hooks struct {
 	Now func() time.Time
 	// Copy puts a file in place (copyFileRetry); tests make it fail.
 	Copy func(src, dst string) error
+	// OpenApp starts a bundle, Swap exchanges two folders in one step and
+	// CopyTree copies a bundle whole (macOS, runBundlePlan).
+	OpenApp  func(app string) error
+	Swap     func(a, b string) error
+	CopyTree func(src, dst string) error
 }
 
 func (h Hooks) fill() Hooks {
@@ -144,6 +156,15 @@ func (h Hooks) fill() Hooks {
 	}
 	if h.Copy == nil {
 		h.Copy = func(src, dst string) error { return copyFileRetry(src, dst, h.Sleep) }
+	}
+	if h.OpenApp == nil {
+		h.OpenApp = openApp
+	}
+	if h.Swap == nil {
+		h.Swap = swapPaths
+	}
+	if h.CopyTree == nil {
+		h.CopyTree = copyTree
 	}
 	return h
 }
@@ -267,6 +288,11 @@ func RunPlan(p Plan, h Hooks) error {
 			return errNotCommitted
 		}
 		_ = os.Remove(p.CommitFile) // used once
+	}
+
+	if p.NewBundle != "" {
+		unlock()
+		return runBundlePlan(p, h, lg, report)
 	}
 
 	if p.Installer != "" {

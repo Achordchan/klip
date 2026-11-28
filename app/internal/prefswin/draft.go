@@ -7,6 +7,7 @@ import (
 
 func (m *Model) Dirty() bool { return m.v != m.observed }
 func (m *Model) Save() bool {
+	m.stopRecording()
 	if err := m.Prefs.Save(m.observed, m.v); err != nil {
 		m.toast("保存失败：" + err.Error())
 		return false
@@ -18,6 +19,7 @@ func (m *Model) Save() bool {
 	return true
 }
 func (m *Model) RequestClose() {
+	m.stopRecording()
 	if !m.Dirty() {
 		m.Host.Close()
 		return
@@ -33,6 +35,7 @@ func (m *Model) RequestClose() {
 // returns true: the quit waits, and quit is called once the edits are saved
 // or discarded; "继续编辑" calls it off.
 func (m *Model) RequestQuit(quit func()) bool {
+	m.stopRecording()
 	if !m.Dirty() {
 		return false
 	}

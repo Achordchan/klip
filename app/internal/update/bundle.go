@@ -1,0 +1,223 @@
+package update
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// The update of macOS. The program there is an application bundle,
+// Klip.app, sealed by its signature: files are not laid over it one by one
+// as on Windows. The release's zip of the bundle (tools/package_mac.sh) is
+// unpacked and checked in the background, and once the program has quit
+// the helper puts the new bundle in the old one's place in one step (an
+// atomic swap of the two folders), starts it, and keeps the old one as the
+// backup. A failure before the swap changes nothing; a new bundle that does
+// not start is swapped back.
+
+// BundleID is the bundle identifier of Klip.app. The end-to-end test of
+// updates builds its Klip under an identifier of its own (-X), so that macOS
+// does not take it for the Klip the user runs.
+var BundleID = "com.achordchan.klip"
+
+// bundleExe is the program inside the bundle.
+const bundleExe = "Klip"
+
+// AppBundle is the application bundle the program at exe runs from: the
+// folder ending in .app of .../X.app/Contents/MacOS/exe. ok is false for a
+// program outside a bundle (a build of go run), and for a bundle macOS runs
+// from a translocated copy (an app started from the folder it was downloaded
+// to, which the system mounts read-only somewhere else): neither is the
+// installation to update.
+func AppBundle(exe string) (bundle string, ok bool) {
+	if strings.TrimSpace(exe) == "" {
+		return "", false
+	}
+	// A path of macOS, whatever system reads it (the tests run everywhere).
+	macos := path.Dir(exe)
+	contents := path.Dir(macos)
+	app := path.Dir(contents)
+	if path.Base(macos) != "MacOS" || path.Base(contents) != "Contents" || !strings.HasSuffix(app, ".app") {
+		return "", false
+	}
+	if strings.Contains(app, "/AppTranslocation/") {
+		return "", false
+	}
+	return app, true
+}
+
+// isMacRuntime says whether a package runtime is a macOS one (the zip of
+// a bundle, not a package with a file list).
+func isMacRuntime(rt string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(rt)), "osx-")
+}
+
+// prepareBundle unpacks the zip of a bundle into a new folder under
+// stagingRoot and checks what came out: one Klip.app, ours (its bundle
+// identifier), of the version the manifest names, with its program, whole
+// as its signature says. The zip itself was checked against the checksum
+// of the signed manifest: that is what says it is ours; the signature of a
+// bundle signed ad hoc only says it is not damaged.
+func prepareBundle(info Info, zipPath, stagingRoot string) (prep *Prepared, err error) {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	staging := filepath.Join(stagingRoot, info.Version+"-"+hex.EncodeToString(id[:]))
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(staging)
+		}
+	}()
+	if err := unpackBundle(zipPath, staging); err != nil {
+		return nil, fmt.Errorf("unpack: %w", err)
+	}
+	app := filepath.Join(staging, "Klip.app")
+	if st, err := os.Lstat(app); err != nil || !st.IsDir() {
+		return nil, errors.New("package has no Klip.app")
+	}
+	if err := checkBundle(app, info.Version); err != nil {
+		return nil, err
+	}
+	return &Prepared{Version: info.Version, PackagePath: zipPath, StagingPath: staging, AppBundle: app}, nil
+}
+
+// checkBundle checks that app is Klip of version.
+func checkBundle(app, version string) error {
+	id, err := plistValue(app, "CFBundleIdentifier")
+	if err != nil {
+		return fmt.Errorf("bundle identifier: %w", err)
+	}
+	if id != BundleID {
+		return errors.New("package is not Klip: " + id)
+	}
+	ver, err := plistValue(app, "CFBundleShortVersionString")
+	if err != nil {
+		return fmt.Errorf("bundle version: %w", err)
+	}
+	if !strings.EqualFold(NormalizeVersion(ver), NormalizeVersion(version)) {
+		return errors.New("package version mismatch: " + ver)
+	}
+	st, err := os.Stat(filepath.Join(app, "Contents", "MacOS", bundleExe))
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o100 == 0 {
+		return errors.New("package program missing or not executable")
+	}
+	return verifySignature(app)
+}
+
+// runBundlePlan is the helper of a macOS update, once the program is gone:
+// the new bundle is put beside the old one (moved, or copied when the update
+// folder is on another volume), the two are swapped, and the new one is
+// started; the old one is kept in the backup folder. Anything that fails
+// before the swap leaves the old bundle as it was; a new one that cannot be
+// started is swapped back. Either way the old one is started again.
+func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
+	target := filepath.Clean(p.InstallDir)
+	relaunchOld := func() {
+		if err := h.OpenApp(target); err != nil {
+			lg.say("failed to start the old program: " + err.Error())
+		}
+	}
+	// Where the new version can be had by hand, said with every failure: an
+	// update that cannot be put in place here must not leave the user stuck.
+	byHand := ""
+	if strings.TrimSpace(p.ManualURL) != "" {
+		byHand = "\n\n可以下载新版本手动安装：" + strings.TrimSpace(p.ManualURL)
+	}
+	failUnchanged := func(err error) error {
+		lg.say("failed, nothing changed: " + err.Error())
+		report(err, true)
+		h.Alert("Klip 更新失败", "更新没能完成，旧版本没有改动："+err.Error()+byHand+"\n日志："+p.LogPath)
+		relaunchOld()
+		return err
+	}
+	if err := checkBundleDir(p.NewBundle); err != nil {
+		return failUnchanged(err)
+	}
+	if err := checkBundleDir(target); err != nil {
+		return failUnchanged(err)
+	}
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	beside := filepath.Join(filepath.Dir(target), ".Klip-update-"+hex.EncodeToString(nonce[:])+".app")
+	if err := os.Rename(p.NewBundle, beside); err != nil {
+		// Another volume (the data was moved elsewhere): a copy, which keeps
+		// the modes, links and attributes of every file.
+		lg.say("move beside the program failed (" + err.Error() + "), copying")
+		if cerr := h.CopyTree(p.NewBundle, beside); cerr != nil {
+			_ = os.RemoveAll(beside)
+			return failUnchanged(fmt.Errorf("copy beside the program: %w", cerr))
+		}
+	}
+	lg.say("new bundle beside the program: " + beside)
+	if err := h.Swap(beside, target); err != nil {
+		_ = os.RemoveAll(beside)
+		return failUnchanged(fmt.Errorf("swap: %w", err))
+	}
+	// beside is the old bundle now.
+	lg.say("swapped")
+	report(nil, false) // before the new version starts and reads it
+	if lerr := h.OpenApp(target); lerr != nil {
+		lg.say("failed to start the new program: " + lerr.Error())
+		if serr := h.Swap(beside, target); serr != nil {
+			lg.say("swap back failed: " + serr.Error())
+			report(lerr, false)
+			h.Alert("Klip 更新失败", "新版本无法启动："+lerr.Error()+"\n\n也没能换回旧版本（"+serr.Error()+"），旧版本在 "+beside+"。"+byHand+"\n日志："+p.LogPath)
+			return lerr
+		}
+		_ = os.RemoveAll(beside) // the new one, which does not start
+		report(lerr, true)
+		h.Alert("Klip 更新失败", "新版本无法启动："+lerr.Error()+"\n\n已恢复旧版本。"+byHand+"\n日志："+p.LogPath)
+		relaunchOld()
+		return lerr
+	}
+	lg.say("new program started")
+	// The old bundle is kept as the backup of this update (CleanOld keeps the
+	// newest); one that cannot be moved there is removed.
+	keep := filepath.Join(p.BackupDir, "Klip.app")
+	if err := os.MkdirAll(p.BackupDir, 0o755); err == nil {
+		err = os.Rename(beside, keep)
+		if err == nil {
+			lg.say("old bundle kept at " + keep)
+			return nil
+		}
+		lg.say("cannot keep the old bundle: " + err.Error())
+	}
+	_ = os.RemoveAll(beside)
+	return nil
+}
+
+// checkBundleDir says that path is a folder that is no link.
+func checkBundleDir(path string) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return errors.New("not a bundle: " + path)
+	}
+	return nil
+}
+
+// removeStrayBundles removes what an update cut short left beside the
+// program: a new bundle that was never swapped in, or an old one swapped
+// out and not yet moved to the backups. Neither is the program.
+func removeStrayBundles(exe string) {
+	app, ok := AppBundle(exe)
+	if !ok {
+		return
+	}
+	old, _ := filepath.Glob(filepath.Join(filepath.Dir(app), ".Klip-update-*.app"))
+	for _, d := range old {
+		if st, err := os.Lstat(d); err == nil && st.IsDir() && time.Since(st.ModTime()) > time.Minute {
+			_ = os.RemoveAll(d)
+		}
+	}
+}

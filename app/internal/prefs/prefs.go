@@ -35,6 +35,11 @@ var (
 type Controller struct {
 	Settings  *settings.Manager
 	Autostart autostart.Service
+	// SwitchShortcut puts acc ("" for the default) in place of the global
+	// shortcut in use, keeping that one until commit; abort takes acc away
+	// again. err says why acc cannot be had (taken by another program). nil
+	// when there is no global shortcut to switch (tests).
+	SwitchShortcut func(acc string) (commit, abort func(), err error)
 }
 
 // View is what the window shows, the numbers as the text of their boxes.
@@ -53,6 +58,9 @@ type View struct {
 	CaptureFileMaxMegabytes string
 	ShelfEnabled            bool
 	ShelfModifier           Option
+	// GlobalShortcut is the accelerator that opens the panel, "" for the
+	// default of the system.
+	GlobalShortcut string
 }
 
 func pick(list []Option, value string) Option {
@@ -112,6 +120,7 @@ func (c *Controller) CurrentView() View {
 		CaptureFileMaxMegabytes: strconv.Itoa(int(st.CaptureFileMaxMegabytes)),
 		ShelfEnabled:            shelf,
 		ShelfModifier:           pick(ShelfModifiers, st.ShelfTriggerModifier),
+		GlobalShortcut:          st.GlobalShortcut(),
 	}
 }
 

@@ -24,3 +24,22 @@ func TestWebPPreferenceDefaultAndRoundtrip(t *testing.T) {
 		t.Fatal("legacy default not enabled")
 	}
 }
+
+// The shortcut is kept with the settings, and a snapshot does not carry it.
+func TestGlobalShortcutSetting(t *testing.T) {
+	s := DefaultSettings()
+	if s.GlobalShortcut() != "" {
+		t.Fatal("default")
+	}
+	s.SetGlobalShortcut("Cmd+Shift+V")
+	if s.GlobalShortcut() != "Cmd+Shift+V" {
+		t.Fatal(s.GlobalShortcut())
+	}
+	if s.Portable().GlobalShortcut() != "" {
+		t.Fatal("a snapshot carries the shortcut")
+	}
+	s.SetGlobalShortcut("")
+	if _, ok := s.Extra["GlobalShortcut"]; ok || s.GlobalShortcut() != "" {
+		t.Fatal("back to the default")
+	}
+}

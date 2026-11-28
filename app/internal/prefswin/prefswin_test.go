@@ -29,7 +29,12 @@ type fakeHost struct {
 	storage, sync, closed int
 	updates               func()
 	accountEvents         []bool
+	shortcut              string // the global shortcut in use
+	suspended             []bool // SuspendShortcut calls
 }
+
+func (h *fakeHost) CurrentShortcut() string { return h.shortcut }
+func (h *fakeHost) SuspendShortcut(on bool) { h.suspended = append(h.suspended, on) }
 
 func (h *fakeHost) OpenStorage()           { h.storage++ }
 func (h *fakeHost) CheckUpdates() func()   { return h.updates }
@@ -588,5 +593,75 @@ func TestQuitWaitsForUnsavedEdits(t *testing.T) {
 	r.click("放弃修改")
 	if quits != 2 || r.set.Get().CaptureText || r.m.Dirty() {
 		t.Fatal("discard and quit")
+	}
+}
+
+// The recorder: a click waits for a combination and lets go of the shortcut
+// in use; a combination refused is said and the wait goes on; one accepted
+// is the draft, saved with the rest; Escape gives up without leaving the
+// window; the default is stored as "".
+func TestShortcutRecorder(t *testing.T) {
+	old := goos
+	goos = "darwin"
+	defer func() { goos = old }()
+	r := newRig(t, "")
+	var switched []string
+	r.m.Prefs.SwitchShortcut = func(acc string) (func(), func(), error) {
+		switched = append(switched, acc)
+		return func() {}, func() {}, nil
+	}
+	r.host.shortcut = "Cmd+Ctrl+2"
+	r.tt.Frame()
+	if _, ok := r.tt.Find("⌃⌘2"); !ok {
+		t.Fatalf("the shortcut in use is not shown: %q", r.tt.Texts())
+	}
+
+	r.click("⌃⌘2")
+	if !r.m.recording || len(r.host.suspended) != 1 || !r.host.suspended[0] {
+		t.Fatalf("recording %v, suspended %v", r.m.recording, r.host.suspended)
+	}
+	r.tt.Key(ui.Super, ui.KeyC) // Copy: refused
+	r.tt.Frame()
+	if !r.m.recording || r.m.v.GlobalShortcut != "" {
+		t.Fatalf("a refused combination ended the recording: %q", r.m.v.GlobalShortcut)
+	}
+	r.tt.Key(ui.Super|ui.Shift, ui.KeyV)
+	r.tt.Frame()
+	if r.m.recording || r.m.v.GlobalShortcut != "Cmd+Shift+V" || !r.m.Dirty() {
+		t.Fatalf("recording %v, draft %q", r.m.recording, r.m.v.GlobalShortcut)
+	}
+	if got := r.host.suspended; len(got) != 2 || got[1] {
+		t.Fatalf("the shortcut was not taken back: %v", got)
+	}
+	if _, ok := r.tt.Find("⇧⌘V"); !ok {
+		t.Fatalf("the new combination is not shown: %q", r.tt.Texts())
+	}
+
+	// Escape while recording gives up the recording only.
+	r.click("⇧⌘V")
+	r.tt.Key(0, ui.KeyEscape)
+	r.tt.Frame()
+	if r.m.recording || r.m.confirmClose || r.host.closed != 0 || r.m.v.GlobalShortcut != "Cmd+Shift+V" {
+		t.Fatalf("Escape: recording %v, dialog %v, closed %d, draft %q", r.m.recording, r.m.confirmClose, r.host.closed, r.m.v.GlobalShortcut)
+	}
+
+	if !r.m.Save() || r.set.Get().GlobalShortcut() != "Cmd+Shift+V" || len(switched) != 1 || switched[0] != "Cmd+Shift+V" {
+		t.Fatalf("saved %q, switched %q", r.set.Get().GlobalShortcut(), switched)
+	}
+
+	// The default, recorded or restored, is stored as "".
+	r.host.shortcut = "Cmd+Shift+V"
+	r.tt.Frame()
+	r.click("恢复默认")
+	if r.m.v.GlobalShortcut != "" {
+		t.Fatalf("restore: %q", r.m.v.GlobalShortcut)
+	}
+	r.m.v.GlobalShortcut = "Cmd+Shift+V"
+	r.tt.Frame()
+	r.click("⇧⌘V")
+	r.tt.Key(ui.Ctrl|ui.Super, ui.Key2)
+	r.tt.Frame()
+	if r.m.v.GlobalShortcut != "" {
+		t.Fatalf("the default recorded: %q", r.m.v.GlobalShortcut)
 	}
 }

@@ -28,7 +28,7 @@ const (
 
 // Sizes are content-area dimensions; native title bars are added by the window backend.
 var Sizes = map[Kind][2]int{
-	Check: {420, 148}, Prompt: {520, 360}, Progress: {520, 170}, Message: {480, 220},
+	Check: {420, 148}, Prompt: {520, 360}, Progress: {520, 170}, Message: {480, 170},
 }
 
 // Host is what the windows ask of the program around it.
@@ -163,7 +163,9 @@ func button(c *ui.Context, p panel.Palette, label string) bool {
 	return panel.Button(c, p, label, 5, 11, panel.FontBody).Label(label).Clicked()
 }
 
-func primary(c *ui.Context, label string) bool { return ui.PrimaryButton(c, label).Clicked() }
+func primary(c *ui.Context, p panel.Palette, label string) bool {
+	return panel.PrimaryButton(c, p, label).Clicked()
+}
 
 func footer(c *ui.Context, p panel.Palette, buttons func()) {
 	ui.Row(c).Grow(1)
@@ -187,9 +189,10 @@ func (m *Model) ViewCheck(c *ui.Context) {
 	if msg == "" {
 		msg = "正在连接更新服务器，请稍候..."
 	}
-	ui.Column(c).Fill().Padding(16).Gap(12).Background(p.Panel).Border(1, p.Border).Radius(14).Children(func() {
+	panel.UseAccent(c, p)
+	ui.Column(c).Fill().Padding(16).Gap(12).Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(func() {
 		ui.Text(c, "检查更新中").FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
-		ui.Progress(c, -1).FillWidth().Height(10).Label("检查更新")
+		ui.Progress(c, -1).FillWidth().Height(6).Label("检查更新")
 		ui.Text(c, msg).FontSize(12).TextColor(p.Muted).Wrap()
 	})
 }
@@ -206,10 +209,10 @@ func (m *Model) ViewPrompt(c *ui.Context) {
 		ui.Text(c, m.Title(Prompt)).FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
 		// The notes take what the window has left above the buttons: the window
 		// is of a fixed size, and the buttons must stay inside it.
-		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(12).Gap(8).Background(p.Panel).Border(1, p.Border).Radius(10).Children(func() {
+		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(12).Gap(8).Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(func() {
 			ui.Text(c, "版本："+info.Version).TextColor(p.Text)
 			ui.Text(c, "更新内容：").TextColor(p.Muted)
-			ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(10).Background(p.Control).Border(1, p.Border).Radius(10).Children(func() {
+			ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(10).Background(p.Control).Border(1, p.Border).Radius(6).Children(func() {
 				notes := strings.TrimSpace(info.Notes)
 				if notes == "" {
 					notes = "（无）"
@@ -231,7 +234,7 @@ func (m *Model) ViewPrompt(c *ui.Context) {
 			if button(c, p, cancel) {
 				m.Declined()
 			}
-			if primary(c, "立即更新") {
+			if primary(c, p, "立即更新") {
 				m.apply()
 			}
 		})
@@ -243,12 +246,13 @@ func (m *Model) ViewProgress(c *ui.Context) {
 	panel.ApplyTypography(c)
 	p := panel.PaletteFor(c.Theme().Dark)
 	st := m.Coordinator.State()
+	panel.UseAccent(c, p)
 	frame(c, p, func() {
 		status := "正在下载..."
 		if st.Phase == update.Applying {
 			status = st.Message
 		}
-		ui.Text(c, status).FontSize(13).TextColor(p.Text).Wrap()
+		ui.Text(c, status).FontSize(panel.FontBody).TextColor(p.Text).Wrap()
 		value, detail := -1.0, ""
 		switch {
 		case st.Total > 0:
@@ -257,10 +261,10 @@ func (m *Model) ViewProgress(c *ui.Context) {
 		case st.Read > 0:
 			detail = size(st.Read)
 		}
-		ui.Progress(c, value).FillWidth().Height(14).Label("下载进度")
-		ui.Text(c, detail).FontSize(12).TextColor(p.Muted)
+		ui.Progress(c, value).FillWidth().Height(6).Label("下载进度")
+		ui.Text(c, detail).FontSize(panel.FontCaption).TextColor(p.Muted)
 		if st.Message != "" && st.Phase == update.Downloading {
-			ui.Text(c, st.Message).FontSize(12).TextColor(p.Red).Wrap()
+			ui.Text(c, st.Message).FontSize(panel.FontCaption).TextColor(p.Red).Wrap()
 		}
 	})
 }
@@ -272,10 +276,10 @@ func (m *Model) ViewMessage(c *ui.Context) {
 	st := m.Coordinator.State()
 	frame(c, p, func() {
 		ui.Text(c, st.Title).FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
-		ui.Column(c).FillWidth().Padding(12).Background(p.Panel).Border(1, p.Border).Radius(10).Children(func() {
-			ui.Scroll(c).FillWidth().Height(60).Children(func() {
-				ui.Text(c, st.Detail).TextColor(p.Text).Wrap().FillWidth().Selectable()
-			})
+		// The message as text, as the other windows say things: a box around
+		// one line looked like an empty field. A long one scrolls.
+		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			ui.Text(c, st.Detail).TextColor(p.Text).Wrap().FillWidth().Selectable()
 		})
 		footer(c, p, func() {
 			if st.Phase == update.Problem && st.Info != nil {
@@ -289,10 +293,10 @@ func (m *Model) ViewMessage(c *ui.Context) {
 				}
 			}
 			if m.mandatory() {
-				if primary(c, "退出") {
+				if primary(c, p, "退出") {
 					m.Host.Quit()
 				}
-			} else if primary(c, "确定") {
+			} else if primary(c, p, "确定") {
 				m.Finish()
 			}
 		})

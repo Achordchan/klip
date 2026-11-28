@@ -23,7 +23,7 @@
 | `internal/panel` | 主面板（照老项目 `MainWindow.axaml`）：360×620、自己的亮/暗色板、About 与搜索、“常用剪贴”子页、行样式、右键菜单、拖动排序、悬停预览、Toast、备注/清除对话框、云图标与同步进度；对着 `history.Service`，不依赖窗口，用 `ui.NewTester` 测 |
 | `internal/previewwin`、`internal/aboutwin` | 悬停预览窗口（`ImagePreviewWindow`）和“关于”窗口（`AuthorInfoWindow`） |
 | `internal/app` | 把各部分接成一个不带窗口的程序：设置、历史及其文件、捕获、同步（启动时、服务器事件、历史变化后）、状态文字 |
-| `cmd/klip` | 程序入口：托盘、全局快捷键 `Ctrl+Alt+2`、面板窗口 |
+| `cmd/klip` | 程序入口：托盘、全局快捷键（Windows `Ctrl+Alt+2`、macOS `Cmd+Ctrl+2`）、面板窗口 |
 | `internal/capture` | 把剪贴板内容变成历史条目（`ClipboardCaptureService`）和把条目写回剪贴板（`ClipboardApplyService`）；剪贴板本身在接口后面，平台适配（MyGo）以后接 |
 | `internal/syncer` | 同步编排（C# `SyncService` 加上调用它的主窗口/偏好设置里的流程）：何时上传、本地与远端谁新、合并、冲突、`SyncLast*` 字段维护、指纹、错误文案、后台同步的触发时机 |
 | `internal/syncclient` | 同步服务器（`server/`）的客户端：账号（登录/注册/刷新/改密码）、订阅状态与卡密、manifest、快照与 blob 的 gzip 上传下载、SSE 事件流，以及保存登录态并自动续期的 `Session`、断线重连的 `Watch` |
@@ -168,7 +168,7 @@ cd app && KLIP_REAL_CLIPBOARD=1 go test -count=1 -race ./internal/platform/
 
 ## 主面板与装配（internal/panel、internal/app、cmd/klip）
 
-**运行**：`cd app && go run ./cmd/klip`（或 `go tool mygo dev`）。没有 Dock 图标，托盘里有“显示 Klip / 立即同步 / 退出”，`Ctrl+Alt+2` 呼出面板（被占用时退到 `CmdOrCtrl+Alt+Shift+2`），失焦自动隐藏，再启动一次会呼出已运行的那个。数据目录：Windows `%LOCALAPPDATA%\maccy`、macOS `~/Library/Application Support/Klip`、Linux `$XDG_DATA_HOME/klip`。
+**运行**：`cd app && go run ./cmd/klip`（或 `go tool mygo dev`）。没有 Dock 图标，托盘里有“显示 Klip / 立即同步 / 退出”，`Ctrl+Alt+2`（macOS `Cmd+Ctrl+2`）呼出面板（被占用时退到 `Ctrl+Alt+Shift+2`，macOS `Cmd+Alt+Shift+2`），可在偏好设置“通用 → 唤出快捷键”里改成别的组合（只存在本机，不随云同步），失焦自动隐藏，再启动一次会呼出已运行的那个。数据目录：Windows `%LOCALAPPDATA%\maccy`、macOS `~/Library/Application Support/Klip`、Linux `$XDG_DATA_HOME/klip`。
 
 **面板**
 - 列表：置顶的在前，其余按历史顺序；搜索（不分大小写）匹配文本、备注、图片路径、文件路径，与 C# `Matches` 相同；一行预览（文本折成一行并截断、文件名、图片），第二行是时间、来源应用、复制次数、大小；图片有缩略图（最多缓存 64 张）。
@@ -240,7 +240,7 @@ cd app && KLIP_REAL_CLIPBOARD=1 go test -count=1 -race ./internal/platform/
 
 **程序**：`Klip.exe` 约 13 MB（含 MyGo 的界面引擎），加 `mygo-sqlite3.dll` 1.4 MB；zip 约 6 MB。启动时在 Windows 上取命名互斥体 `maccy_mutex`（安装程序的 `AppMutex` 据此要求关闭正在运行的程序）。
 
-**没有验证的**：Windows 上的任何真实运行——1.0.10 的 PowerShell 脚本吃这个包、辅助程序在 Windows 上等进程退出和重启、Inno 脚本的编译与覆盖安装（`[InstallDelete]` 的通配符）、`go-winres` 嵌入的图标在资源管理器里的样子（只验证了版本信息进了 exe）、未签名程序被 Defender/SmartScreen 拦不拦。这些都列在升级验证方案里，需要一台 Windows 虚拟机。macOS 和 Linux 没有轻量更新：检查更新照常，“立即更新”会给出发布页地址。
+**没有验证的**：Windows 上的任何真实运行——1.0.10 的 PowerShell 脚本吃这个包、辅助程序在 Windows 上等进程退出和重启、Inno 脚本的编译与覆盖安装（`[InstallDelete]` 的通配符）、`go-winres` 嵌入的图标在资源管理器里的样子（只验证了版本信息进了 exe）、未签名程序被 Defender/SmartScreen 拦不拦。这些都列在升级验证方案里，需要一台 Windows 虚拟机。Linux 没有轻量更新：检查更新照常，“立即更新”会给出发布页地址。macOS（1.0.13 起）是整包替换：后台下载 Mac zip、按签名清单的 sha256 校验、用 `ditto` 解压、核对 bundle id / 版本 / 签名；用户离开时（CoreGraphics 的空闲时间）退出，辅助程序把新 `Klip.app` 放到旧的旁边，用 APFS 的原子交换（`renamex_np RENAME_SWAP`）换进去，`open` 启动；交换前失败什么都不动，新版本打不开就换回去；旧包留在 `updates/backups/<版本>-<时间>/Klip.app`。代码在 `internal/update/bundle*.go`。
 
 ## 货架（internal/shelf、internal/shelfwin）
 

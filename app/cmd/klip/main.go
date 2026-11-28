@@ -4,11 +4,13 @@ package main
 
 import (
 	_ "embed"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 
 	"klip/internal/aboutwin"
 	"klip/internal/app"
+	"klip/internal/hotkey"
 	"klip/internal/model"
 	"klip/internal/panel"
 	"klip/internal/paths"
@@ -40,10 +43,30 @@ var trayIcon []byte
 //go:embed tray.png
 var trayTemplate []byte
 
-// shortcuts are tried in turn: the one of the C# client first.
-var shortcuts = []string{"Ctrl+Alt+2", "CmdOrCtrl+Alt+Shift+2"}
+// appIcon is the icon of the program an item came from, for the preview.
+// Windows asks the shell, as the shelf does. Elsewhere the path is that of
+// the program's bundle and the icon is the one Finder shows; nil when there
+// is none. It is drawn at 18 points, so 36 pixels keeps it sharp on Retina.
+func appIcon(path string) *ui.Bitmap {
+	if runtime.GOOS == "windows" {
+		return shelfwin.SystemIcon(path)
+	}
+	png, err := mygo.Shell.FileIcon(path, 36)
+	if err != nil {
+		return nil
+	}
+	bm, err := ui.DecodeBitmap(png)
+	if err != nil {
+		return nil
+	}
+	return bm
+}
 
 type program struct {
+	// hotkey is the global shortcut registered, "" for none (all taken).
+	hotkeyMu sync.Mutex
+	hotkey   string
+
 	app   *app.App
 	model *panel.Model
 	win   *mygo.Window
@@ -74,11 +97,16 @@ type program struct {
 	quitConfirmed  atomic.Bool  // unsaved preferences were dealt with, see beforeQuit
 }
 
+// appName keys the single-instance lock. The end-to-end test of updates
+// builds its Klip under a name of its own (-X main.appName=...), so that it
+// runs beside the user's.
+var appName = "Klip"
+
 func main() {
 	// The name keys the single-instance lock; by default it is the file name
 	// of the executable, so Klip.app and a binary of another name would not
 	// see each other.
-	mygo.App.SetName("Klip")
+	mygo.App.SetName(appName)
 	// Started as the helper of an update: replace the files and start the
 	// program again. This comes before everything else, as a second
 	// instance must not be told to show itself.
@@ -166,7 +194,7 @@ func (p *program) ready() {
 	p.model = panel.New(p.app.History, host{p})
 	p.model.Redraw = p.redraw
 	p.about = &aboutwin.Manager{Version: host{p}.Version(), Quitting: p.quitting.Load}
-	p.preview = &previewwin.Manager{IconOf: shelfwin.SystemIcon, Left: p.model.PreviewLeft, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
+	p.preview = &previewwin.Manager{IconOf: appIcon, Left: p.model.PreviewLeft, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
 
 	// The window of the .NET client: 360x620, a bare rounded box.
 	p.win = mygo.NewWindow(mygo.WindowOptions{
@@ -190,17 +218,9 @@ func (p *program) ready() {
 	p.win.OnBlur(p.onWindowBlur)
 	p.about.Parent = p.win
 
-	registered := ""
-	for _, s := range shortcuts {
-		if err := mygo.GlobalShortcut.Register(s, p.shortcut); err == nil {
-			registered = s
-			break
-		} else {
-			log.Printf("shortcut %s: %v", s, err)
-		}
-	}
+	p.app.Prefs.SwitchShortcut = p.switchShortcut
+	p.registerShortcut()
 
-	_ = registered
 	icon, template := trayIcon, false
 	if runtime.GOOS == "darwin" {
 		icon, template = trayTemplate, true
@@ -493,6 +513,79 @@ func (p *program) open(x, y int) {
 	p.win.Focus()
 }
 
+// registerShortcut takes the shortcut the user chose, or the defaults of the
+// system when there is none or it cannot be had: one of them always opens
+// the panel. The settings keep the choice; the preferences show what works.
+func (p *program) registerShortcut() {
+	cands := hotkey.Defaults(runtime.GOOS)
+	if custom := p.app.Settings.Get().GlobalShortcut(); custom != "" {
+		cands = append([]string{custom}, cands...)
+	}
+	for _, s := range cands {
+		if err := mygo.GlobalShortcut.Register(s, p.shortcut); err != nil {
+			log.Printf("shortcut %s: %v", s, err)
+			continue
+		}
+		p.hotkeyMu.Lock()
+		p.hotkey = s
+		p.hotkeyMu.Unlock()
+		return
+	}
+}
+
+// switchShortcut is prefs.Controller.SwitchShortcut: it registers acc ("" for
+// the defaults, in turn) beside the shortcut in use, which commit lets go and
+// abort keeps.
+func (p *program) switchShortcut(acc string) (commit, abort func(), err error) {
+	p.hotkeyMu.Lock()
+	old := p.hotkey
+	p.hotkeyMu.Unlock()
+	targets := []string{acc}
+	if acc == "" {
+		targets = hotkey.Defaults(runtime.GOOS)
+	}
+	for _, t := range targets {
+		if old != "" && hotkey.Same(t, old, runtime.GOOS) {
+			return func() {}, func() {}, nil // already the one in use
+		}
+		if err := mygo.GlobalShortcut.Register(t, p.shortcut); err != nil {
+			log.Printf("shortcut %s: %v", t, err)
+			continue
+		}
+		t := t
+		commit = func() {
+			if old != "" {
+				mygo.GlobalShortcut.Unregister(old)
+			}
+			p.hotkeyMu.Lock()
+			p.hotkey = t
+			p.hotkeyMu.Unlock()
+		}
+		return commit, func() { mygo.GlobalShortcut.Unregister(t) }, nil
+	}
+	return nil, nil, errors.New("这个组合已被其他程序占用，请换一个")
+}
+
+// suspendShortcut lets go of the shortcut in use while the preferences
+// record a new one, and takes it back after.
+func (p *program) suspendShortcut(on bool) {
+	p.hotkeyMu.Lock()
+	cur := p.hotkey
+	p.hotkeyMu.Unlock()
+	if cur == "" {
+		return
+	}
+	if on {
+		mygo.GlobalShortcut.Unregister(cur)
+		return
+	}
+	if !mygo.GlobalShortcut.IsRegistered(cur) {
+		if err := mygo.GlobalShortcut.Register(cur, p.shortcut); err != nil {
+			log.Printf("shortcut %s: %v", cur, err)
+		}
+	}
+}
+
 // shortcut is the global shortcut: it opens the window near the cursor, also
 // when it is open already (ToggleWindowNearCursor does not close it).
 func (p *program) shortcut() { p.show() }
@@ -546,11 +639,17 @@ func (h host) Preview() (string, bool) { return h.p.preview.Preview() }
 // prefsHost is what the preferences window asks of the program.
 type prefsHost struct{ p *program }
 
-func (h prefsHost) OpenStorage()           { _ = mygo.Shell.OpenPath(h.p.layout.Root) }
-func (h prefsHost) CheckUpdates() func()   { return h.p.checkUpdates }
-func (h prefsHost) SyncNow()               { h.p.app.SyncNow() }
-func (h prefsHost) AccountChanged(in bool) { h.p.app.AccountChanged(in) }
-func (h prefsHost) Close()                 { h.p.closePreferences() }
+func (h prefsHost) OpenStorage()            { _ = mygo.Shell.OpenPath(h.p.layout.Root) }
+func (h prefsHost) CheckUpdates() func()    { return h.p.checkUpdates }
+func (h prefsHost) SyncNow()                { h.p.app.SyncNow() }
+func (h prefsHost) AccountChanged(in bool)  { h.p.app.AccountChanged(in) }
+func (h prefsHost) Close()                  { h.p.closePreferences() }
+func (h prefsHost) SuspendShortcut(on bool) { h.p.suspendShortcut(on) }
+func (h prefsHost) CurrentShortcut() string {
+	h.p.hotkeyMu.Lock()
+	defer h.p.hotkeyMu.Unlock()
+	return h.p.hotkey
+}
 
 // updHost is what the update windows ask of the program.
 type updHost struct{ p *program }

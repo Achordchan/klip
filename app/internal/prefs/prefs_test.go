@@ -334,3 +334,82 @@ func TestSaveLeavesUntouchedNumbersAlone(t *testing.T) {
 		t.Fatal("an invalid edited number was saved")
 	}
 }
+
+// A new shortcut is registered first and the old one let go only after the
+// settings are written; a combination that cannot be had fails the save and
+// changes nothing; a save failing after the switch takes the new one away.
+func TestSaveSwitchesShortcut(t *testing.T) {
+	var log []string
+	switcher := func(fail error) func(string) (func(), func(), error) {
+		return func(acc string) (func(), func(), error) {
+			log = append(log, "switch "+acc)
+			if fail != nil {
+				return nil, nil, fail
+			}
+			return func() { log = append(log, "commit") }, func() { log = append(log, "abort") }, nil
+		}
+	}
+
+	c, m, _, _ := newCtl(t)
+	c.SwitchShortcut = switcher(nil)
+	base := c.Open()
+	draft := base
+	draft.GlobalShortcut = "Cmd+Shift+V"
+	if err := c.Save(base, draft); err != nil {
+		t.Fatal(err)
+	}
+	if m.Get().GlobalShortcut() != "Cmd+Shift+V" || strings.Join(log, ",") != "switch Cmd+Shift+V,commit" {
+		t.Fatalf("%q %q", m.Get().GlobalShortcut(), log)
+	}
+
+	// Another setting alone does not touch the shortcut.
+	log = nil
+	base = c.CurrentView()
+	draft = base
+	draft.CaptureText = !base.CaptureText
+	if err := c.Save(base, draft); err != nil || len(log) != 0 {
+		t.Fatalf("%v %q", err, log)
+	}
+
+	// Taken: nothing is written.
+	log = nil
+	c.SwitchShortcut = switcher(errors.New("taken"))
+	base = c.CurrentView()
+	draft = base
+	draft.GlobalShortcut = "Ctrl+Alt+K"
+	draft.CaptureText = !base.CaptureText
+	if err := c.Save(base, draft); err == nil || err.Error() != "taken" {
+		t.Fatalf("err %v", err)
+	}
+	if got := m.Get(); got.GlobalShortcut() != "Cmd+Shift+V" || got.CaptureText != base.CaptureText {
+		t.Fatalf("written although the shortcut was taken: %q", got.GlobalShortcut())
+	}
+
+	// An invalid number fails before the shortcut is touched.
+	log = nil
+	c.SwitchShortcut = switcher(nil)
+	base = c.CurrentView()
+	draft = base
+	draft.GlobalShortcut = ""
+	draft.MaxMegabytes = "1"
+	draft.CaptureFileMaxMegabytes = "5" // more than the maximum: invalid
+	if err := c.Save(base, draft); err == nil || len(log) != 0 {
+		t.Fatalf("an invalid save: %v %q", err, log)
+	}
+
+	// The switch worked but the save fails afterwards: the new one goes.
+	log = nil
+	c2, m2, auto, _ := newCtl(t)
+	c2.SwitchShortcut = switcher(nil)
+	auto.err = errors.New("no autostart")
+	base = c2.Open()
+	draft = base
+	draft.GlobalShortcut = "Cmd+Shift+V"
+	draft.StartWithWindows = !base.StartWithWindows
+	if err := c2.Save(base, draft); err == nil {
+		t.Fatal("a failing save succeeded")
+	}
+	if strings.Join(log, ",") != "switch Cmd+Shift+V,abort" || m2.Get().GlobalShortcut() != "" {
+		t.Fatalf("%q %q", log, m2.Get().GlobalShortcut())
+	}
+}

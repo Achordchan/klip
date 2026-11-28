@@ -36,7 +36,9 @@ func (m *Model) View(c *ui.Context) {
 		}
 	}
 	c.OnShortcut(0, ui.KeyEscape, func() {
-		if m.forgot || m.change {
+		if m.recording {
+			m.stopRecording() // Escape gives up the recording, and only that
+		} else if m.forgot || m.change {
 			m.closeDialogs()
 		} else {
 			m.RequestClose()
@@ -162,6 +164,7 @@ func (m *Model) general(c *ui.Context, p Palette) {
 				m.selectTheme(byDisplay(prefs.Themes, sel))
 			}
 		})
+		m.shortcutRow(c, p)
 		row(c, p, "检查更新", false, func() {
 			if panel.Button(c, p, "检查", 5, 11, 14).Label("检查更新").Clicked() {
 				if check := m.Host.CheckUpdates(); check != nil {

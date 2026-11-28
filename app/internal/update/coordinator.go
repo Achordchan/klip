@@ -92,7 +92,26 @@ type Coordinator struct {
 
 // NewCoordinator returns a Coordinator for the running program.
 func NewCoordinator(c *Client, root, exe string, shutdown func()) *Coordinator {
-	return &Coordinator{Client: c, Root: root, Exe: exe, Shutdown: shutdown, Supported: runtime.GOOS == "windows"}
+	return &Coordinator{Client: c, Root: root, Exe: exe, Shutdown: shutdown, Supported: selfUpdates(runtime.GOOS, exe)}
+}
+
+// selfUpdates says whether the program at exe can be updated by itself: on
+// Windows, and on macOS when it runs from its bundle (not a build of go run,
+// nor a copy the system translocated).
+func selfUpdates(goos, exe string) bool {
+	if goos == "windows" {
+		return true
+	}
+	_, ok := AppBundle(exe)
+	return goos == "darwin" && ok
+}
+
+// macBundle is the bundle of the program when it is updated as one (macOS).
+func (c *Coordinator) macBundle() (string, bool) {
+	if !c.Supported || runtime.GOOS != "darwin" {
+		return "", false
+	}
+	return AppBundle(c.Exe)
 }
 
 // State returns a copy of the state.
@@ -138,6 +157,11 @@ func (c *Coordinator) setChecking(f func(*State)) {
 func (c *Coordinator) MustUpdate() *Info {
 	i := c.Available()
 	if i == nil || !i.Mandatory || !c.Supported {
+		return nil
+	}
+	// A Mac whose bundle this user may not replace (an account that is no
+	// administrator) cannot obey: it is not shut for what it cannot do.
+	if _, mac := c.macBundle(); mac && !c.installDirWritable() {
 		return nil
 	}
 	// And there must be something to install: a package for this runtime or an
@@ -287,6 +311,10 @@ func (c *Coordinator) Apply(ctx context.Context) {
 	notice := ""
 	canWrite := c.installDirWritable()
 	if info.HasSupportedPackage(c.Client.runtime()) && !canWrite {
+		if _, mac := c.macBundle(); mac {
+			fail("更新失败", "没有权限替换 Klip 所在位置的程序，无法自动更新。请到发布页下载新版本："+strings.TrimSpace(c.manualURL(info)))
+			return
+		}
 		if !c.hasInstaller(info) {
 			fail("更新失败", "安装目录需要管理员权限，轻量更新无法写入，且这个版本没有提供安装程序。")
 			return
@@ -362,6 +390,11 @@ func (c *Coordinator) manualURL(i *Info) string {
 func (c *Coordinator) installDirWritable() bool {
 	if strings.TrimSpace(c.Exe) == "" {
 		return true
+	}
+	if app, mac := c.macBundle(); mac {
+		// The bundle and the folder it is in: the swap renames both. Nothing is
+		// written to look, as a file inside the bundle would break its seal.
+		return dirWritable(filepath.Dir(app)) && dirWritable(app)
 	}
 	dir := filepath.Dir(c.Exe)
 	f, err := os.CreateTemp(dir, ".klip-write-test-*")
@@ -499,6 +532,9 @@ func (c *Coordinator) stopHelper() error {
 // file the helper must find before it touches anything (Plan.CommitFile); it
 // is a new name for each attempt, never one a file can already be at.
 func (c *Coordinator) startPackage(p *Prepared, commitFile string) error {
+	if p.AppBundle != "" {
+		return c.startBundle(p, commitFile)
+	}
 	for _, f := range p.Manifest.Files {
 		target, err := insideRoot(filepath.Dir(c.Exe), f.Path)
 		if err != nil {
@@ -526,6 +562,35 @@ func (c *Coordinator) startPackage(p *Prepared, commitFile string) error {
 		CommitFile:        commitFile,
 	}
 	return c.launchPlan(plan, p.Version)
+}
+
+// startBundle starts the helper on the new bundle of a macOS package.
+func (c *Coordinator) startBundle(p *Prepared, commitFile string) error {
+	app, ok := AppBundle(c.Exe)
+	if !ok {
+		return errors.New("the program does not run from its bundle")
+	}
+	plan := Plan{
+		PID:        c.pid(),
+		InstallDir: app,
+		NewBundle:  p.AppBundle,
+		ManualURL:  c.manualURLOf(p.Version),
+		BackupDir:  filepath.Join(c.Root, "backups", p.Version+"-"+c.now().Format("20060102-150405")),
+		LogPath:    filepath.Join(c.Root, "last_light_update.log"),
+		Version:    p.Version,
+		ResultPath: c.ResultPath(),
+		Quiet:      commitFile != "",
+		CommitFile: commitFile,
+	}
+	return c.launchPlan(plan, p.Version)
+}
+
+// manualURLOf is the download of version by hand, when it is the one known.
+func (c *Coordinator) manualURLOf(version string) string {
+	if i := c.Available(); i != nil && i.Version == version {
+		return c.manualURL(i)
+	}
+	return ""
 }
 
 func (c *Coordinator) startInstaller(path, version string) error {
@@ -570,6 +635,9 @@ func (c *Coordinator) CleanOld() {
 	}
 	_ = os.RemoveAll(filepath.Join(c.Root, "helper"))
 	_ = os.RemoveAll(filepath.Join(c.Root, "staging"))
+	if runtime.GOOS == "darwin" {
+		removeStrayBundles(c.Exe)
+	}
 	removeCommits(c.Root)
 	c.removeOldDownloads(filepath.Join(c.Root, "packages"))
 	c.removeOldDownloads(c.Root)
