@@ -87,29 +87,32 @@ function isValidAdminLogin(login: string): boolean {
   return login.length >= 1 && login.length <= 100 && !/[\s\x00-\x1f\x7f]/.test(login);
 }
 
+/** 预设账号（没有 admin_account 那一行）签发的令牌上的 generation。随机生成的 generation 不会等于它。 */
+const PRESET_ADMIN_GENERATION = "preset";
+
 async function requireAdmin(request: Request, env: Env): Promise<AdminSession> {
   const token = bearer(request);
   if (!token) throw new HttpFailure(httpError(401));
-  const account = await db.getAdminAccount(env);
+  const { account, notBeforeMs } = await db.getAdminAuthState(env);
   const adminLogin = account ? account.login : normalizeAdminLogin(env.ADMIN_EMAIL);
   if (env.ADMIN_KEY && token === env.ADMIN_KEY) {
     return { email: adminLogin || "admin", authType: "legacy-key", accessTokenExpiresAt: null, usingPreset: !account };
   }
   const claims = await verifyJwt(token, env.AUTH_SIGNING_KEY, { audience: ADMIN_AUDIENCE, issuer: env.AUTH_ISSUER, leewaySeconds: TOKEN_LEEWAY_SECONDS });
   if (!claims || str(claims.role).trim().toLowerCase() !== "admin") throw new HttpFailure(httpError(401));
-  // 账号或密码改过之后，之前签发的令牌一律作废（没有 ver 的旧令牌算 0）。
-  const tokenVersion = typeof claims.ver === "number" ? claims.ver : 0;
-  if (tokenVersion !== (account?.version ?? 0)) throw new HttpFailure(httpError(401));
+  // 令牌要签给现在这个账号（generation 对得上），而且不能早于最近一次改账号：
+  // 后者管的是找回密码删掉 admin_account 之后，改账号之前签发的旧令牌不会重新生效。
+  if (claims.gen !== (account?.generation ?? PRESET_ADMIN_GENERATION)) throw new HttpFailure(httpError(401));
+  if (typeof claims.iat_ms !== "number" || claims.iat_ms < notBeforeMs) throw new HttpFailure(httpError(401));
   const exp = typeof claims.exp === "number" ? new Date(claims.exp * 1000).toISOString() : null;
   return { email: adminLogin || "admin", authType: "password", accessTokenExpiresAt: exp, usingPreset: !account };
 }
 
-async function adminTokenFor(env: Env, login: string, version: number) {
-  const now = Date.now();
+async function adminTokenFor(env: Env, login: string, generation: string, now = Date.now()) {
   const iat = Math.floor(now / 1000);
   const expires = now + ADMIN_TOKEN_HOURS * HOUR_MS;
   const accessToken = await signJwt(
-    { sub: "admin", email: login, role: "admin", ver: version, iss: env.AUTH_ISSUER, aud: ADMIN_AUDIENCE, nbf: iat, iat, exp: Math.floor(expires / 1000) },
+    { sub: "admin", email: login, role: "admin", gen: generation, iat_ms: now, iss: env.AUTH_ISSUER, aud: ADMIN_AUDIENCE, nbf: iat, iat, exp: Math.floor(expires / 1000) },
     env.AUTH_SIGNING_KEY,
   );
   return { accessToken, accessTokenExpiresAt: new Date(expires).toISOString(), email: login };
@@ -117,7 +120,7 @@ async function adminTokenFor(env: Env, login: string, version: number) {
 
 /** 核对管理员登录名和密码。账号改过就按 D1 里的，没改过按 ADMIN_EMAIL / ADMIN_PASSWORD（预设账号）。 */
 async function checkAdminCredentials(env: Env, login: string, password: string): Promise<{ ok: boolean; account: db.AdminAccountRow | null; configured: boolean }> {
-  const account = await db.getAdminAccount(env);
+  const { account } = await db.getAdminAuthState(env);
   if (account) {
     const ok = login === account.login && password !== "" && (await adminStub(env).verifyPassword(account.password_hash, password));
     return { ok, account, configured: true };
@@ -487,10 +490,10 @@ const adminLogin: Handler = async (req, env) => {
   const check = await checkAdminCredentials(env, login, str(p.password));
   if (!check.configured) return errorJson(503, "admin password login not configured");
   if (!check.ok) return httpError(401);
-  return json({ ...(await adminTokenFor(env, login, check.account?.version ?? 0)), usingPreset: !check.account });
+  return json({ ...(await adminTokenFor(env, login, check.account?.generation ?? PRESET_ADMIN_GENERATION)), usingPreset: !check.account });
 };
 
-/** 改后台登录名和密码：要输对当前密码。改完之后旧令牌全部失效，响应里给一个新令牌。 */
+/** 改后台登录名和密码：要输对当前密码。改完之后之前签发的后台令牌全部失效，响应里给一个新令牌。 */
 const adminUpdateAccount: Handler = async (req, env) => {
   const session = await requireAdmin(req, env);
   const p = await readJson(req);
@@ -502,9 +505,13 @@ const adminUpdateAccount: Handler = async (req, env) => {
   const check = await checkAdminCredentials(env, normalizeAdminLogin(session.email), str(p.currentPassword));
   if (!check.ok) return errorJson(400, "current password is incorrect");
   const hash = await adminStub(env).hashPassword(newPassword);
-  const version = await db.replaceAdminAccount(env, check.account?.version ?? 0, newLogin, hash);
-  if (version === null) return errorJson(409, "admin account changed, please sign in again");
-  return json({ success: true, ...(await adminTokenFor(env, newLogin, version)), usingPreset: false });
+  const generation = base64UrlEncode(randomBytes(16));
+  // 新令牌的签发时间就是最早签发时间：它本身有效，之前签发的全部作废。
+  const now = Date.now();
+  if (!(await db.replaceAdminAccount(env, check.account?.generation ?? null, newLogin, hash, generation, now))) {
+    return errorJson(409, "admin account changed, please sign in again");
+  }
+  return json({ success: true, ...(await adminTokenFor(env, newLogin, generation, now)), usingPreset: false });
 };
 
 const adminMe: Handler = async (req, env) => json(await requireAdmin(req, env));
