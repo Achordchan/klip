@@ -34,6 +34,10 @@ type Host interface {
 	// (true), and takes it back (false). Taking it back fails when another
 	// program took it meanwhile: the error says what works now.
 	SuspendShortcut(on bool) error
+	// ActivateShortcut registers the shortcut the settings already hold ("" for
+	// the default) in place of the one in use, which a start had to fall back
+	// to while it was taken. The error says it is still taken.
+	ActivateShortcut(acc string) error
 }
 
 // Model is the state of the window.

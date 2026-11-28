@@ -80,6 +80,21 @@ func (m *Model) recordKey(ev ui.InputEvent) bool {
 	}
 	m.v.GlobalShortcut = acc
 	m.stopRecording()
+	// The combination saved already, but another works now (it was taken at
+	// the start): there is nothing to save, so it is tried again at once.
+	if acc == m.observed.GlobalShortcut {
+		want := acc
+		if want == "" {
+			want = hotkey.Defaults(goos)[0]
+		}
+		if !hotkey.Same(want, m.Host.CurrentShortcut(), goos) {
+			if err := m.Host.ActivateShortcut(acc); err != nil {
+				m.toast(err.Error())
+			} else {
+				m.toast("快捷键已启用")
+			}
+		}
+	}
 	return true
 }
 

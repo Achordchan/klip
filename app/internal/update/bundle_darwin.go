@@ -64,8 +64,9 @@ func swapPaths(a, b string) error {
 func openApp(app string) error { return run("/usr/bin/open", app) }
 
 // stopApp ends the programs that run from the bundle app: asked first,
-// killed after a while.
-func stopApp(app string) {
+// killed after a while, and waited for until they are gone. It fails when
+// one is still there after that.
+func stopApp(app string) error {
 	exe := filepath.Join(app, "Contents", "MacOS", bundleExe)
 	signal := func(sig syscall.Signal) bool {
 		pids := pidsOf(exe)
@@ -74,16 +75,23 @@ func stopApp(app string) {
 		}
 		return len(pids) > 0
 	}
-	if !signal(syscall.SIGTERM) {
-		return
-	}
-	for i := 0; i < 30; i++ {
-		time.Sleep(100 * time.Millisecond)
-		if len(pidsOf(exe)) == 0 {
-			return
+	gone := func(wait time.Duration) bool {
+		for waited := time.Duration(0); waited < wait; waited += 100 * time.Millisecond {
+			time.Sleep(100 * time.Millisecond)
+			if len(pidsOf(exe)) == 0 {
+				return true
+			}
 		}
+		return false
+	}
+	if !signal(syscall.SIGTERM) || gone(3*time.Second) {
+		return nil
 	}
 	signal(syscall.SIGKILL)
+	if gone(5 * time.Second) {
+		return nil
+	}
+	return errors.New("the new version does not end")
 }
 
 // pidsOf lists the processes whose program is exe, the path compared as it

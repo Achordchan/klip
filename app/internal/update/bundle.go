@@ -172,11 +172,28 @@ func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
 		_ = os.Remove(p.StartedFile) // a word from an earlier start does not count
 	}
 	lerr := h.OpenApp(target)
+	stillRuns := error(nil)
 	if lerr == nil && p.StartedFile != "" && !h.WaitStarted(p.StartedFile, p.Version) {
 		// Accepted by the system, but the program never said it runs: it
 		// crashed, or hangs. What runs of it is ended, and the old one put back.
 		lerr = errors.New("the new version did not start")
-		h.StopApp(target)
+		stillRuns = h.StopApp(target)
+	}
+	if lerr != nil && stillRuns != nil {
+		// It cannot be ended: the old files go back (a running program keeps
+		// the files it started from), but the old version is not started
+		// beside it, where it would find the instance taken.
+		lg.say("the new version does not end: " + stillRuns.Error())
+		if serr := h.Swap(beside, target); serr != nil {
+			lg.say("swap back failed: " + serr.Error())
+			report(lerr, false)
+			h.Alert("Klip 更新失败", "新版本没有响应，也无法结束（"+stillRuns.Error()+"），没能换回旧版本（"+serr.Error()+"）。"+byHand+"\n日志："+p.LogPath)
+			return lerr
+		}
+		_ = os.RemoveAll(beside)
+		report(lerr, true)
+		h.Alert("Klip 更新失败", "新版本没有响应，也无法结束（"+stillRuns.Error()+"）。已换回旧版本，请在活动监视器里结束 Klip 后重新打开。"+byHand+"\n日志："+p.LogPath)
+		return lerr
 	}
 	if lerr != nil {
 		lg.say("failed to start the new program: " + lerr.Error())

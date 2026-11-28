@@ -139,7 +139,7 @@ type Hooks struct {
 	// version it must name), and says whether it did; StopApp ends what runs
 	// from a bundle.
 	WaitStarted func(path, version string) bool
-	StopApp     func(app string)
+	StopApp     func(app string) error
 }
 
 func (h Hooks) fill() Hooks {

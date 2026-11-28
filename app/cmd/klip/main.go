@@ -572,6 +572,27 @@ func (p *program) switchShortcut(acc string) (commit, abort func(), err error) {
 	return nil, nil, errors.New("这个组合已被其他程序占用，请换一个")
 }
 
+// activateShortcut registers acc, which the settings hold already ("" for the
+// defaults), in place of the shortcut in use. It fails when that is still
+// not what works afterwards (taken by another program).
+func (p *program) activateShortcut(acc string) error {
+	commit, _, err := p.switchShortcut(acc)
+	if err == nil {
+		commit()
+	}
+	want := acc
+	if want == "" {
+		want = hotkey.Defaults(runtime.GOOS)[0]
+	}
+	p.hotkeyMu.Lock()
+	cur := p.hotkey
+	p.hotkeyMu.Unlock()
+	if !hotkey.Same(want, cur, runtime.GOOS) {
+		return fmt.Errorf("%s 仍被其他程序占用", hotkey.Display(want, runtime.GOOS))
+	}
+	return nil
+}
+
 // suspendShortcut lets go of the shortcut in use while the preferences
 // record a new one, and takes it back after. Another program may have taken
 // it meanwhile: then the defaults are tried in turn, and the one in use is
@@ -668,12 +689,13 @@ func (h host) Preview() (string, bool) { return h.p.preview.Preview() }
 // prefsHost is what the preferences window asks of the program.
 type prefsHost struct{ p *program }
 
-func (h prefsHost) OpenStorage()                  { _ = mygo.Shell.OpenPath(h.p.layout.Root) }
-func (h prefsHost) CheckUpdates() func()          { return h.p.checkUpdates }
-func (h prefsHost) SyncNow()                      { h.p.app.SyncNow() }
-func (h prefsHost) AccountChanged(in bool)        { h.p.app.AccountChanged(in) }
-func (h prefsHost) Close()                        { h.p.closePreferences() }
-func (h prefsHost) SuspendShortcut(on bool) error { return h.p.suspendShortcut(on) }
+func (h prefsHost) OpenStorage()                      { _ = mygo.Shell.OpenPath(h.p.layout.Root) }
+func (h prefsHost) CheckUpdates() func()              { return h.p.checkUpdates }
+func (h prefsHost) SyncNow()                          { h.p.app.SyncNow() }
+func (h prefsHost) AccountChanged(in bool)            { h.p.app.AccountChanged(in) }
+func (h prefsHost) Close()                            { h.p.closePreferences() }
+func (h prefsHost) SuspendShortcut(on bool) error     { return h.p.suspendShortcut(on) }
+func (h prefsHost) ActivateShortcut(acc string) error { return h.p.activateShortcut(acc) }
 func (h prefsHost) CurrentShortcut() string {
 	h.p.hotkeyMu.Lock()
 	defer h.p.hotkeyMu.Unlock()

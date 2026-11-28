@@ -33,9 +33,19 @@ type fakeHost struct {
 	shortcut              string // the global shortcut in use
 	suspended             []bool // SuspendShortcut calls
 	resumeErr             error  // what taking the shortcut back says
+	activated             []string
+	activateErr           error
 }
 
 func (h *fakeHost) CurrentShortcut() string { return h.shortcut }
+func (h *fakeHost) ActivateShortcut(acc string) error {
+	h.activated = append(h.activated, acc)
+	if h.activateErr != nil {
+		return h.activateErr
+	}
+	h.shortcut = acc
+	return nil
+}
 func (h *fakeHost) SuspendShortcut(on bool) error {
 	h.suspended = append(h.suspended, on)
 	if !on && h.resumeErr != nil {
@@ -708,6 +718,34 @@ func TestShortcutTakenWhileRecordingIsSaid(t *testing.T) {
 	r.tt.Key(0, ui.KeyEscape)
 	r.tt.Frame()
 	if r.m.toastMsg != r.host.resumeErr.Error() {
+		t.Fatalf("toast %q", r.m.toastMsg)
+	}
+}
+
+// The saved shortcut was taken at the start, and a default works instead:
+// recording the saved one again tries it at once, as there is nothing to save.
+func TestRecordingTheSavedShortcutActivatesIt(t *testing.T) {
+	old := goos
+	goos = "windows"
+	defer func() { goos = old }()
+	r := newRig(t, "")
+	_ = r.set.Update(func(s *model.Settings) { s.SetGlobalShortcut("Ctrl+Alt+K") })
+	r.m.Open()
+	r.host.shortcut = "Ctrl+Alt+2" // the fallback
+	r.tt.Frame()
+	r.click("Ctrl+Alt+2")
+	r.tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
+	r.tt.Frame()
+	if r.m.Dirty() || strings.Join(r.host.activated, ",") != "Ctrl+Alt+K" || r.host.shortcut != "Ctrl+Alt+K" || r.m.toastMsg != "快捷键已启用" {
+		t.Fatalf("dirty %v, activated %q, now %q, toast %q", r.m.Dirty(), r.host.activated, r.host.shortcut, r.m.toastMsg)
+	}
+	// Still taken: said.
+	r.host.shortcut, r.host.activateErr = "Ctrl+Alt+2", errors.New("Ctrl+Alt+K 仍被其他程序占用")
+	r.tt.Frame()
+	r.click("Ctrl+Alt+2")
+	r.tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
+	r.tt.Frame()
+	if r.m.toastMsg != "Ctrl+Alt+K 仍被其他程序占用" {
 		t.Fatalf("toast %q", r.m.toastMsg)
 	}
 }

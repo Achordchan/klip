@@ -381,7 +381,7 @@ func TestRunBundlePlanWaitsForTheNewVersion(t *testing.T) {
 	h.WaitStarted = func(path, version string) bool {
 		return waitStarted(path, version, time.Second, func(time.Duration) {})
 	}
-	h.StopApp = func(app string) { stopped = append(stopped, bundleVersion(t, app)) }
+	h.StopApp = func(app string) error { stopped = append(stopped, bundleVersion(t, app)); return nil }
 	if err := RunPlan(r.plan, h); err == nil {
 		t.Fatal("kept a version that never started")
 	}
@@ -399,7 +399,7 @@ func TestRunBundlePlanWaitsForTheNewVersion(t *testing.T) {
 	h.WaitStarted = func(path, version string) bool {
 		return waitStarted(path, version, time.Second, func(time.Duration) {})
 	}
-	h.StopApp = func(string) { t.Fatal("stopped a version that started") }
+	h.StopApp = func(string) error { t.Fatal("stopped a version that started"); return nil }
 	if err := RunPlan(r.plan, h); err != nil || bundleVersion(t, r.target) != "1.0.13" {
 		t.Fatalf("%v %s", err, bundleVersion(t, r.target))
 	}
@@ -454,5 +454,58 @@ func TestCanRenameIn(t *testing.T) {
 	defer os.Chmod(dir, 0o755)
 	if canRenameIn(dir, app) {
 		t.Fatal("a folder that cannot be written")
+	}
+}
+
+// A new version that does not start and cannot be ended: the old files go
+// back, but the old version is not started beside it.
+func TestRunBundlePlanDoesNotStartBesideAVersionThatWillNotEnd(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	c := &Coordinator{Client: &Client{Current: "1.0.13"}, Root: t.TempDir()}
+	r.plan.StartedFile = c.StartedPath()
+	h := r.hooks(t, func(string) error { return nil })
+	h.WaitStarted = func(string, string) bool { return false }
+	h.StopApp = func(string) error { return errors.New("does not end") }
+	if err := RunPlan(r.plan, h); err == nil {
+		t.Fatal("no error")
+	}
+	res, _ := ReadResult(r.result)
+	if bundleVersion(t, r.target) != "1.0.12" || strings.Join(r.opened, ",") != "1.0.13" || res == nil || !res.RolledBack || len(r.alerts) != 1 {
+		t.Fatalf("target %s, opened %q, result %+v, alerts %q", bundleVersion(t, r.target), r.opened, res, r.alerts)
+	}
+}
+
+// The lock of a shared folder is never opened through a link, and never
+// changes what a link points to.
+func TestUpdateLockRefusesALink(t *testing.T) {
+	needMac(t)
+	dir := t.TempDir()
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, ".Klip-update.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if release, err := holdUpdateExclusion(dir); err == nil {
+		release()
+		t.Fatal("locked through a link")
+	}
+	if st, _ := os.Stat(secret); st.Mode().Perm() != 0o600 {
+		t.Fatalf("the link's target became %v", st.Mode().Perm())
+	}
+	// A plain lock another account made: used as it is.
+	dir2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir2, ".Klip-update.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := holdUpdateExclusion(dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if st, _ := os.Stat(filepath.Join(dir2, ".Klip-update.lock")); st.Mode().Perm() != 0o600 {
+		t.Fatal("the mode of a lock not made here was changed")
 	}
 }
