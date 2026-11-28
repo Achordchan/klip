@@ -7,303 +7,220 @@
 <link rel="stylesheet" href="/static/admin/admin.css">
 </head>
 <body data-theme="dark">
-<div class="page">
-  <div class="shell">
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-lockup">
-          <div class="brand-mark"></div>
-          <div class="brand-name">KLIP CTRL</div>
-        </div>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"></div>
+      <span>Klip 后台</span>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-item active" data-view="users" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 19v-1.2a3.3 3.3 0 0 0-3.3-3.3H7.3A3.3 3.3 0 0 0 4 17.8V19"/><circle cx="10" cy="8" r="3"/><path d="M17 11h4M19 9v4"/></svg>
+        <span>用户</span>
+        <span id="navUsersCount" class="nav-count"></span>
+      </button>
+      <button class="nav-item" data-view="cards" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="M4 9.5h16M8 14.5h3"/></svg>
+        <span>卡密</span>
+        <span id="navCardsCount" class="nav-count"></span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <button id="accountButton" class="admin-chip" type="button" title="账号和密码">
+        <span class="avatar" aria-hidden="true"></span>
+        <span class="admin-id">
+          <strong id="adminName">未登录</strong>
+          <span id="presetBadge" class="chip warn" hidden>预设账号，点此修改</span>
+          <span id="accountLink" class="admin-sub">账号和密码</span>
+        </span>
+      </button>
+      <div class="foot-actions">
+        <button id="themeToggle" class="icon-btn" type="button" title="切换主题" aria-label="切换主题">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg>
+        </button>
+        <button id="logoutButton" class="icon-btn" type="button" title="退出登录" aria-label="退出登录">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2H14"/><path d="M10 12h10M16.5 8.5 20 12l-3.5 3.5"/></svg>
+        </button>
       </div>
+    </div>
+  </aside>
 
-      <nav class="nav">
-        <div class="nav-label">CONTROL</div>
-        <button class="nav-item active" data-view="users" type="button">
-          <span class="nav-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect>
-              <path d="M9 4.5v15"></path>
-              <path d="M9 10.5h11.5"></path>
-            </svg>
-          </span>
-          <span>总览</span>
-        </button>
-        <button class="nav-item" data-view="subscriptions" type="button">
-          <span class="nav-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M16 19v-1.2a3.3 3.3 0 0 0-3.3-3.3H7.3A3.3 3.3 0 0 0 4 17.8V19"></path>
-              <circle cx="10" cy="8" r="3"></circle>
-              <path d="M17 10.5h4"></path>
-              <path d="M19 8.5v4"></path>
-            </svg>
-          </span>
-          <span>用户与套餐</span>
-        </button>
-        <button class="nav-item" data-view="cards" type="button">
-          <span class="nav-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 9.5h16"></path>
-              <path d="M8 14.5h3"></path>
-              <rect x="3.5" y="5.5" width="17" height="13" rx="2.5"></rect>
-            </svg>
-          </span>
-          <span>卡密管理</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-foot">
-        <div class="admin-chip">
-          <strong id="adminName">Baymax Ops</strong>
-          <span id="adminMeta">尚未登录</span>
-        </div>
-        <div class="sidebar-aux">
-          <button id="themeToggle" class="aux-btn" type="button">切换主题</button>
-          <button id="accountButton" class="aux-btn" type="button">账号密码</button>
-          <button id="logoutButton" class="aux-btn" type="button">退出登录</button>
-        </div>
-      </div>
-    </aside>
-
-    <main class="main">
-      <div class="topbar">
-        <div class="hero">
-          <div class="eyebrow">Klip Cloud Control</div>
-          <h1>同步与套餐后台</h1>
-          <p>把账号、容量、备份和同步健康压进一个真正可操作的控制台。深色是控制面板，浅色是办公室白天模式，两套都保持同一层级与密度。</p>
-        </div>
-        <div class="toolbar">
-          <button id="healthBadge" class="btn badge-btn" type="button">
-            <span class="btn-icon btn-icon-dot" aria-hidden="true"></span>
-            <span>实时健康中</span>
-          </button>
-          <button id="refreshButton" class="btn-ghost" type="button">
-            <span class="btn-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M20 11a8 8 0 1 0 2 5.3"></path>
-                <path d="M20 4v7h-7"></path>
-              </svg>
-            </span>
-            <span>刷新数据</span>
-          </button>
-          <button id="generateTopButton" class="btn-accent" type="button">
-            <span class="btn-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 5v14"></path>
-                <path d="M5 12h14"></path>
-              </svg>
-            </span>
-            <span>生成卡密</span>
+  <main class="main">
+    <!-- 用户 -->
+    <section id="usersView" class="view">
+      <header class="view-head">
+        <h1>用户</h1>
+        <div class="head-tools">
+          <label class="search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+            <input id="userSearch" type="search" placeholder="搜索邮箱" autocomplete="off" spellcheck="false">
+          </label>
+          <button id="refreshButton" class="icon-btn" type="button" title="刷新" aria-label="刷新">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6.5"/></svg>
           </button>
         </div>
+      </header>
+
+      <div class="summary">
+        <div class="segmented" role="tablist" aria-label="筛选用户">
+          <button class="active" data-filter="all" type="button">全部 <b id="countAll">0</b></button>
+          <button data-filter="active" type="button">有效 <b id="countActive">0</b></button>
+          <button data-filter="attention" type="button">需处理 <b id="countAttention">0</b></button>
+        </div>
+        <div class="summary-stat">云端占用 <b id="storageTotal">0 B</b></div>
       </div>
 
-      <section class="status-banner">
-        <div class="status-pill">
-          <span class="status-dot"></span>
-          <span id="statusPillText">实时健康中</span>
-        </div>
-        <p id="statusBannerText">近 24 小时上传成功率稳定，正在根据当前用户、套餐与卡密数据生成总览。</p>
-      </section>
-
-      <section class="metrics">
-        <article class="metric-card">
-          <h3>活跃用户</h3>
-          <div id="metricUsers" class="metric-value">0</div>
-          <div id="metricUsersTag" class="metric-tag success">已连接</div>
-        </article>
-        <article class="metric-card">
-          <h3>已分配套餐</h3>
-          <div id="metricTiered" class="metric-value">0</div>
-          <div id="metricTieredTag" class="metric-tag success">等待数据</div>
-        </article>
-        <article class="metric-card">
-          <h3>存储占用</h3>
-          <div id="metricStorage" class="metric-value">0 B</div>
-          <div id="metricStorageTag" class="metric-tag success">正常</div>
-        </article>
-        <article class="metric-card">
-          <h3>有效订阅</h3>
-          <div id="metricSubs" class="metric-value">0</div>
-          <div id="metricSubsTag" class="metric-tag success">等待数据</div>
-        </article>
-      </section>
-
-      <section class="content-grid">
-        <div class="surface">
-          <div class="surface-head">
-            <div>
-              <h2 id="tableTitle">重点账号队列</h2>
-              <p id="tableSubtitle">不是把全部用户堆上来，而是把最需要干预的对象顶到前排。</p>
+      <div class="workspace">
+        <div class="table-card">
+          <div class="table users-table" role="table">
+            <div class="thead" role="row">
+              <span role="columnheader">用户</span>
+              <span role="columnheader">套餐</span>
+              <span role="columnheader">用量</span>
+              <span role="columnheader">到期</span>
+              <span role="columnheader">状态</span>
             </div>
-            <div class="segmented">
-              <button class="active" data-view-button="users" type="button">用户</button>
-              <button data-view-button="subscriptions" type="button">订阅</button>
-              <button data-view-button="cards" type="button">卡密</button>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <div id="tableHead" class="table-head"></div>
-            <div id="tableBody"></div>
+            <div id="userRows" class="tbody"></div>
           </div>
         </div>
 
-        <div class="stack">
-          <div id="quickActionsCard" class="side-card">
-            <h3>高频操作</h3>
-            <p>把最常用的后台动作放到一列，避免在多个页面和接口之间来回跳转。</p>
-
-            <div id="overviewPanel" class="action-group">
-              <button id="generateButtonAlt" class="btn-accent" type="button">批量生成卡密</button>
-              <button id="setProButton" class="btn" type="button">一键分配 Pro 套餐</button>
+        <aside id="userPanel" class="panel" hidden>
+          <div class="panel-head">
+            <div class="panel-title">
+              <strong id="panelEmail"></strong>
+              <span id="panelStatus" class="chip"></span>
             </div>
+            <button id="panelClose" class="icon-btn small" type="button" aria-label="关闭">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
 
-            <div id="cardsPanel" class="action-group hidden-panel">
-              <div class="two-col">
-                <div class="field">
-                  <label for="cardCount">生成数量</label>
-                  <input id="cardCount" type="number" min="1" max="100" value="1">
-                </div>
-                <div class="field">
-                  <label for="cardDays">有效天数</label>
-                  <input id="cardDays" type="number" min="1" max="3650" value="30">
-                </div>
-              </div>
-              <button id="generateButton" class="btn-accent" type="button">批量生成卡密</button>
-              <div id="cardResult" class="muted"></div>
-            </div>
+          <div class="panel-usage">
+            <div class="usage-bar large"><i id="panelUsageBar"></i></div>
+            <div class="usage-text"><span id="panelUsage"></span><span id="panelExpiry"></span></div>
+          </div>
 
-            <div id="subscriptionPanel" class="action-group hidden-panel">
-              <div class="field">
-                <label for="upgradeTarget">用户邮箱 / 用户 ID</label>
-                <input id="upgradeTarget" type="text" placeholder="例如 achordchan@gmail.com">
-              </div>
-              <div class="two-col">
-                <div class="field">
-                  <label for="upgradeDays">续期天数</label>
-                  <input id="upgradeDays" type="number" min="0" max="3650" value="30">
-                </div>
-                <div class="field">
-                  <label for="upgradeTier">套餐档位</label>
-                  <select id="upgradeTier">
-                    <option value="">不变更</option>
-                    <option value="Mini">Mini</option>
-                    <option value="Plus">Plus</option>
-                    <option value="Pro">Pro</option>
-                    <option value="Ultra">Ultra</option>
-                  </select>
-                </div>
-              </div>
-              <button id="upgradeButton" class="btn-accent" type="button">升级订阅并设置套餐</button>
-              <button id="setTierButton" class="btn" type="button">仅设置套餐</button>
-              <button id="clearTierButton" class="btn-ghost" type="button">清除套餐</button>
-            </div>
-
-            <div id="passwordPanel" class="action-group hidden-panel">
-              <div class="field">
-                <label for="resetPassword">重置为新密码</label>
-                <input id="resetPassword" type="text" placeholder="至少 8 位，例如 Temp@2026">
-              </div>
-              <button id="resetPasswordButton" class="btn" type="button">重置用户密码</button>
-            </div>
-
-            <div id="storagePanel" class="action-group hidden-panel">
-              <div class="danger-note">
-                <strong>清空云端数据</strong>
-                <p>删掉这个用户在云端的全部快照、备份和图片文件，马上释放空间，不能恢复。用户的设备下次同步时会把本机现有的记录重新传上来。</p>
-              </div>
-              <button id="resetStorageButton" class="btn-danger" type="button">清空云端数据</button>
+          <div class="panel-section">
+            <h3>套餐</h3>
+            <div id="tierPicker" class="tier-picker">
+              <button type="button" data-tier="">无</button>
+              <button type="button" data-tier="Mini">Mini</button>
+              <button type="button" data-tier="Plus">Plus</button>
+              <button type="button" data-tier="Pro">Pro</button>
+              <button type="button" data-tier="Ultra">Ultra</button>
             </div>
           </div>
 
-          <div class="side-card">
-            <h3 class="icon-title">
-              <span class="title-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 3.5 21 8v8l-9 4.5L3 16V8L12 3.5Z"></path>
-                  <path d="M12 8v5"></path>
-                  <circle cx="12" cy="16.5" r=".8" fill="currentColor" stroke="none"></circle>
-                </svg>
-              </span>
-              <span>风险提醒</span>
-            </h3>
-            <p>优先展示最接近容量上限、套餐缺失或订阅失效的账号，方便先处理最有破坏性的同步风险。</p>
-            <div id="riskList" class="risk-list"></div>
+          <div class="panel-section">
+            <h3>续期</h3>
+            <div class="inline-form">
+              <div class="input-suffix days">
+                <input id="renewDays" type="number" min="1" max="3650" value="30" aria-label="续期天数">
+                <span>天</span>
+              </div>
+              <button id="renewButton" class="btn-accent grow" type="button">续期</button>
+            </div>
           </div>
+
+          <div class="panel-section">
+            <h3>重置密码</h3>
+            <div class="inline-form">
+              <input id="resetPassword" type="text" placeholder="新密码，至少 8 位" autocomplete="off" spellcheck="false">
+              <button id="resetPasswordButton" class="btn" type="button">重置</button>
+            </div>
+          </div>
+
+          <div class="panel-section danger">
+            <button id="resetStorageButton" class="btn-danger" type="button">清空云端数据</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 卡密 -->
+    <section id="cardsView" class="view" hidden>
+      <header class="view-head">
+        <h1>卡密</h1>
+        <form id="cardForm" class="head-tools">
+          <div class="input-suffix">
+            <input id="cardCount" type="number" min="1" max="100" value="1" aria-label="生成数量">
+            <span>张</span>
+          </div>
+          <div class="input-suffix">
+            <input id="cardDays" type="number" min="1" max="3650" value="30" aria-label="有效天数">
+            <span>天</span>
+          </div>
+          <button id="generateButton" class="btn-accent" type="submit">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span>生成</span>
+          </button>
+          <button id="refreshCardsButton" class="icon-btn" type="button" title="刷新" aria-label="刷新">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6.5"/></svg>
+          </button>
+        </form>
+      </header>
+
+      <div class="summary">
+        <div class="segmented" role="tablist" aria-label="筛选卡密">
+          <button class="active" data-card-filter="all" type="button">全部 <b id="cardCountAll">0</b></button>
+          <button data-card-filter="unused" type="button">未使用 <b id="cardCountUnused">0</b></button>
+          <button data-card-filter="used" type="button">已使用 <b id="cardCountUsed">0</b></button>
         </div>
-      </section>
-    </main>
-  </div>
+        <button id="copyNewButton" class="btn small" type="button" hidden>复制新生成的</button>
+      </div>
+
+      <div class="table-card">
+        <div class="table cards-table" role="table">
+          <div class="thead" role="row">
+            <span role="columnheader">卡密</span>
+            <span role="columnheader">天数</span>
+            <span role="columnheader">状态</span>
+            <span role="columnheader">使用者</span>
+            <span role="columnheader">生成时间</span>
+          </div>
+          <div id="cardRows" class="tbody"></div>
+        </div>
+      </div>
+    </section>
+  </main>
 </div>
 
-<div id="loginOverlay" class="login-overlay visible">
-  <form id="loginForm" class="login-card">
-    <div class="eyebrow">ADMIN ACCESS</div>
-    <h2>后台账号登录</h2>
-    <p>这里不再使用原始 admin key。登录后会获得短期后台访问 token；后端仍兼容旧 key，但这个页面默认只走账号密码。</p>
-
-    <div class="action-group">
-      <div class="field">
-        <label for="adminEmail">管理员账号</label>
-        <input id="adminEmail" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="账号或邮箱">
-      </div>
-      <div class="field">
-        <label for="adminPassword">管理员密码</label>
-        <input id="adminPassword" type="password" autocomplete="current-password" placeholder="请输入后台密码">
-      </div>
+<div id="loginOverlay" class="overlay visible">
+  <form id="loginForm" class="dialog">
+    <div class="dialog-brand"><div class="brand-mark" aria-hidden="true"></div></div>
+    <h2>登录 Klip 后台</h2>
+    <div class="fields">
+      <input id="adminEmail" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="账号" aria-label="账号">
+      <input id="adminPassword" type="password" autocomplete="current-password" placeholder="密码" aria-label="密码">
     </div>
-
-    <div class="login-actions">
-      <button class="btn-accent" type="submit">登录后台</button>
-      <button id="loginThemeToggle" class="btn" type="button">切换主题</button>
-    </div>
-
-    <div class="status-row">
-      <span id="loginHint">等待登录</span>
-      <span id="loginExpiry"></span>
-    </div>
+    <p id="loginHint" class="form-hint" role="status"></p>
+    <button id="loginButton" class="btn-accent block" type="submit">登录</button>
   </form>
 </div>
 
-<div id="accountOverlay" class="login-overlay">
-  <form id="accountForm" class="login-card">
-    <div class="eyebrow">ADMIN ACCOUNT</div>
-    <h2>修改账号和密码</h2>
-    <p id="accountIntro">改完之后，所有已登录的后台都要用新账号重新登录，这个页面会自动换成新登录状态。</p>
-
-    <div class="action-group">
-      <div class="field">
-        <label for="accountCurrentPassword">当前密码</label>
-        <input id="accountCurrentPassword" type="password" autocomplete="current-password" placeholder="请输入现在的密码">
-      </div>
-      <div class="field">
-        <label for="accountNewLogin">新账号</label>
-        <input id="accountNewLogin" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="账号或邮箱，不能有空格">
-      </div>
-      <div class="two-col">
-        <div class="field">
-          <label for="accountNewPassword">新密码</label>
-          <input id="accountNewPassword" type="password" autocomplete="new-password" placeholder="至少 8 位">
-        </div>
-        <div class="field">
-          <label for="accountConfirmPassword">再输一次</label>
-          <input id="accountConfirmPassword" type="password" autocomplete="new-password" placeholder="和新密码一致">
-        </div>
-      </div>
+<div id="accountOverlay" class="overlay">
+  <form id="accountForm" class="dialog">
+    <div class="dialog-head">
+      <h2>账号和密码</h2>
+      <span id="accountPresetBadge" class="chip warn" hidden>正在用预设账号</span>
     </div>
-
-    <div class="login-actions">
-      <button id="accountSaveButton" class="btn-accent" type="submit">保存</button>
+    <div class="fields">
+      <label>当前密码<input id="accountCurrentPassword" type="password" autocomplete="current-password"></label>
+      <label>账号<input id="accountNewLogin" type="text" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+      <label>新密码<input id="accountNewPassword" type="password" autocomplete="new-password" placeholder="至少 8 位"></label>
+      <label>再输一次<input id="accountConfirmPassword" type="password" autocomplete="new-password"></label>
+    </div>
+    <p id="accountHint" class="form-hint" role="status"></p>
+    <div class="dialog-actions">
       <button id="accountCancelButton" class="btn" type="button">取消</button>
-    </div>
-
-    <div class="status-row">
-      <span id="accountHint">账号不区分大小写</span>
+      <button id="accountSaveButton" class="btn-accent" type="submit">保存</button>
     </div>
   </form>
 </div>
 
-<div id="toast" class="toast"></div>
+<div id="toast" class="toast" role="status"></div>
 <script src="/static/admin/admin.js"></script>
 </body>
 </html>

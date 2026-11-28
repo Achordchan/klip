@@ -150,7 +150,7 @@ export function generateCardCode(): string {
 
 // ---- 后台列表 ----
 
-function usageFields(tier: string | null, storageBytes: number) {
+export function usageFields(tier: string | null, storageBytes: number) {
   const policy = getTierPolicy(tier);
   return {
     storage_bytes: storageBytes,
