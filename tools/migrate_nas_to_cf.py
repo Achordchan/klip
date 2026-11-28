@@ -47,7 +47,8 @@ import urllib.request
 from pathlib import Path
 
 BATCH = 200          # rows per accounts request
-REQUEST_LIMIT = 100 * 1024 * 1024  # the free plan's largest request body
+# The free plan's largest request body (smaller in the tests).
+REQUEST_LIMIT = int(os.environ.get("KLIP_MIGRATE_REQUEST_LIMIT") or 100 * 1024 * 1024)
 MAX_ITERATIONS = 100_000  # the most PBKDF2 iterations the new server can verify (server/src/crypto.ts)
 
 
@@ -100,6 +101,32 @@ def hash_problem(stored: str | None) -> str | None:
     return None
 
 
+def export_fingerprint(db: Path) -> str:
+    """What the account tables of this export hold. A move goes on only from
+    the export it started with: the accounts are imported with INSERT OR
+    IGNORE, so what the old server changed after a first import (a password,
+    a subscription, a card, a revoked token) would never arrive."""
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    h = hashlib.sha256()
+    for sql in ("SELECT id, email, password_hash, tier, created_at, updated_at FROM users ORDER BY id",
+                "SELECT token_hash, user_id, expires_at, created_at, revoked_at FROM refresh_tokens ORDER BY token_hash",
+                "SELECT code, duration_days, created_at, used_at, used_by FROM cards ORDER BY code",
+                "SELECT user_id, expires_at, created_at, updated_at FROM subscriptions ORDER BY user_id"):
+        for row in conn.execute(sql):
+            h.update(json.dumps(list(row)).encode())
+        h.update(b"\n")
+    conn.close()
+    return h.hexdigest()
+
+
+def upload_body(path: Path) -> tuple[bytes, bool]:
+    """A file as it is sent: as it is, or gzipped when it is over the limit."""
+    body = path.read_bytes()
+    if len(body) <= REQUEST_LIMIT:
+        return body, False
+    return gzip.compress(body, 6), True
+
+
 def read_accounts(db: Path) -> dict:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
@@ -149,6 +176,8 @@ def user_files(data: Path, user_id: str) -> tuple[list[tuple[str, Path]], dict |
                 raise Problem(f"{p}: not a blob name")
             if sha256_file(p) != sha:
                 raise Problem(f"{p}: the content is not what its name says")
+            if p.stat().st_size > REQUEST_LIMIT and len(upload_body(p)[0]) > REQUEST_LIMIT:
+                raise Problem(f"{p}: over {REQUEST_LIMIT // 1024 // 1024} MB even gzipped")
             blobs.append((sha, p))
     manifest, snapshot = root / "manifest.json", root / "snapshot.sqlite"
     if manifest.is_file() != snapshot.is_file():
@@ -170,7 +199,7 @@ class Server:
     def __init__(self, url: str, key: str):
         self.url, self.key = url.rstrip("/"), key
 
-    def call(self, method: str, path: str, body: bytes, headers: dict[str, str] | None = None) -> dict:
+    def call(self, method: str, path: str, body: bytes | None, headers: dict[str, str] | None = None) -> dict:
         h = {"Authorization": "Bearer " + self.key, **(headers or {})}
         for attempt in range(6):
             req = urllib.request.Request(self.url + path, data=body, method=method, headers=h)
@@ -235,7 +264,7 @@ def main() -> int:
             if snap.stat().st_size > REQUEST_LIMIT:
                 # Sent gzipped: only what arrives counts against the limit.
                 if len(gzip.compress(snap.read_bytes(), 6)) > REQUEST_LIMIT:
-                    problems.append(f"{u['email']}: the snapshot is over 100 MB even gzipped")
+                    problems.append(f"{u['email']}: the snapshot is over {REQUEST_LIMIT // 1024 // 1024} MB even gzipped")
                     continue
         total_blobs += len(blobs)
         total_bytes += sum(p.stat().st_size for _, p in blobs) + (snap.stat().st_size if snap else 0)
@@ -267,15 +296,38 @@ def main() -> int:
     dest = urllib.parse.urlsplit(srv.url)
     dest_id = f"{dest.scheme}://{dest.netloc.lower()}{dest.path}"
     state_path = Path(a.state) if a.state else data.parent / f"migrate-state-{safe_segment(dest.netloc.lower())}.json"
-    state = json.loads(state_path.read_text()) if state_path.exists() else {"server": dest_id, "blobs": {}, "snapshots": {}}
-    if state.get("server") != dest_id:
-        raise SystemExit(f"{state_path} is the progress of a move to {state.get('server') or 'an unknown server'}, "
-                         f"not {dest_id}: use another --state (or delete it if that server was reset)")
+    export = export_fingerprint(db)
+    clear_first = ("clear what was imported from the destination (or use a new one) and delete this progress "
+                   "file, then move this export again")
+    if state_path.exists():
+        state = json.loads(state_path.read_text())
+        if state.get("server") != dest_id:
+            raise SystemExit(f"{state_path} is the progress of a move to {state.get('server') or 'an unknown server'}, "
+                             f"not {dest_id}: use another --state (or delete it if that server was reset)")
+        if state.get("export") != export:
+            # The old server took writes after this move began (a rollback):
+            # what is on the destination would stay as the earlier export had it.
+            raise SystemExit(f"{state_path} is the progress of another export: the accounts on {dest_id} are those "
+                             f"of the earlier one and would not be updated. {clear_first}")
+    else:
+        # Without progress, the destination must not hold these users yet:
+        # they would be of an earlier export, kept as they were.
+        theirs = srv.call("GET", "/admin/users/list", None).get("users", [])
+        ids = {u["id"] for u in accounts["users"]}
+        emails = {str(u["email"]).strip().lower() for u in accounts["users"]}
+        clash = sorted(str(u.get("email")) for u in theirs if u.get("id") in ids or str(u.get("email", "")).lower() in emails)
+        if clash:
+            raise SystemExit(f"{dest_id} already has {len(clash)} of these users ({', '.join(clash[:5])}"
+                             f"{', ...' if len(clash) > 5 else ''}) and there is no progress file {state_path}: "
+                             f"they come from an earlier move. {clear_first}")
+        state = {"server": dest_id, "export": export, "blobs": {}, "snapshots": {}}
 
     def save() -> None:
         tmp = state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state))
         os.replace(tmp, state_path)
+
+    save()  # before anything is sent: an interrupted first run goes on from here
 
     # 1. Accounts (a second run changes nothing: INSERT OR IGNORE).
     if not a.user:
@@ -307,10 +359,11 @@ def main() -> int:
             for sha, p in blobs:
                 if sha in done:
                     continue
-                body = p.read_bytes()
-                if hashlib.sha256(body).hexdigest() != sha:
+                if sha256_file(p) != sha:
                     raise Problem(f"{p}: the content is not what its name says")
-                srv.call("PUT", f"{who}/blobs/{sha}", body, {"Content-Type": "application/octet-stream"})
+                body, gzipped = upload_body(p)
+                srv.call("PUT", f"{who}/blobs/{sha}", body, {"Content-Type": "application/octet-stream",
+                                                             **({"Content-Encoding": "gzip"} if gzipped else {})})
                 done.add(sha)
                 state["blobs"][u["id"]] = sorted(done)
                 save()

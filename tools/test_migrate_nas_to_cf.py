@@ -34,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 SERVER = HERE.parent / "server"
 WRANGLER = SERVER / "node_modules" / "wrangler" / "bin" / "wrangler.js"
 ADMIN_KEY = "rehearsal-admin-key"
+LIMIT = "4096"  # the request limit in the tests, instead of 100 MB
 SIGNING_KEY = "rehearsal-signing-key-the-old-servers"
 
 
@@ -97,7 +98,8 @@ CREATE TABLE password_verification_codes (id TEXT PRIMARY KEY, email TEXT NOT NU
 
     user = root / alice
     blobs = []
-    for content in (b"first picture", b"second picture"):
+    # The third is over the request limit of the tests (LIMIT) and goes gzipped.
+    for content in (b"first picture", b"second picture", b"\0" * 10_000):
         sha = hashlib.sha256(content).hexdigest()
         p = user / "blobs" / sha[:2] / sha[2:4] / f"{sha}.blob"
         p.parent.mkdir(parents=True)
@@ -128,7 +130,8 @@ def call(url: str, method: str = "GET", body: bytes | None = None, token: str | 
 
 def migrate(data: Path, *extra: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(HERE / "migrate_nas_to_cf.py"), "--data", str(data), *extra],
-                          env={**os.environ, "KLIP_ADMIN_KEY": ADMIN_KEY}, capture_output=True, text=True)
+                          env={**os.environ, "KLIP_ADMIN_KEY": ADMIN_KEY, "KLIP_MIGRATE_REQUEST_LIMIT": LIMIT},
+                          capture_output=True, text=True)
 
 
 class Preflight(unittest.TestCase):
@@ -177,6 +180,16 @@ class Preflight(unittest.TestCase):
         r = self.dry()
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("the content is not what its name says", r.stdout)
+
+    def test_a_blob_too_large(self) -> None:
+        big = os.urandom(10_000)  # does not shrink gzipped
+        sha = hashlib.sha256(big).hexdigest()
+        p = self.alice / "blobs" / sha[:2] / sha[2:4] / f"{sha}.blob"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(big)
+        r = self.dry()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{sha}.blob: over", r.stdout)
 
     def test_the_progress_of_another_server(self) -> None:
         # A rehearsal's progress does not make the real move skip anything.
@@ -247,7 +260,7 @@ class MigrateRehearsal(unittest.TestCase):
 
         dry = self.migrate(data, "--dry-run", "--allow-password-reset")
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
-        self.assertIn("to move: 4 users, 1 snapshots, 2 blobs", dry.stdout)
+        self.assertIn("to move: 4 users, 1 snapshots, 3 blobs", dry.stdout)
         self.assertIn("refresh tokens still valid 1", dry.stdout)
 
         run = self.migrate(data, "--server", self.url, "--allow-password-reset")
@@ -291,16 +304,30 @@ class MigrateRehearsal(unittest.TestCase):
         self.assertEqual(code, 200, body)
         self.assertEqual(call(self.url + "/sync/manifest", token=json.loads(body)["accessToken"])[0], 403)
 
-        # Again, from the state file and without it: nothing changes.
+        # Again, from the state file: nothing changes.
         again = self.migrate(data, "--server", self.url, "--allow-password-reset")
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIn("users: {'inserted': 0, 'skipped': 4, 'invalid': 0,", again.stdout)
         states = list(data.parent.glob("migrate-state-*.json"))
         self.assertEqual(len(states), 1, states)
         self.assertEqual(json.loads(states[0].read_text())["server"], self.url)
+
+        # The old server took writes after the move (a rollback): the accounts
+        # would stay as they were imported, so it is refused, with the state
+        # file and without it.
+        conn = sqlite3.connect(data / "subscriptions.db")
+        conn.execute("UPDATE subscriptions SET expires_at=? WHERE user_id=?",
+                     (py_time(datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=400)), old["alice"]))
+        conn.commit()
+        conn.close()
+        changed = self.migrate(data, "--server", self.url, "--allow-password-reset")
+        self.assertNotEqual(changed.returncode, 0)
+        self.assertIn("is the progress of another export", changed.stderr)
         states[0].unlink()
         fresh = self.migrate(data, "--server", self.url, "--allow-password-reset")
-        self.assertEqual(fresh.returncode, 0, fresh.stdout + fresh.stderr)
+        self.assertNotEqual(fresh.returncode, 0)
+        self.assertIn("already has 4 of these users", fresh.stderr)
+        self.assertFalse(states[0].exists())
         code, body = call(self.url + "/sync/manifest", token=access)
         self.assertEqual(json.loads(body)["latest"]["version"], old["version"])
 
