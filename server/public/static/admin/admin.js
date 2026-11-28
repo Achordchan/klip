@@ -527,21 +527,33 @@ async function generateCards(event) {
   });
 }
 
+/** 复制到剪贴板，返回是否真的复制成功：失败时不能提示“已复制”，否则可能发错卡密。 */
 async function copyText(text, button) {
+  let ok = false;
   try {
     await navigator.clipboard.writeText(text);
+    ok = true;
   } catch {
     const area = document.createElement("textarea");
     area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
     document.body.appendChild(area);
     area.select();
-    document.execCommand("copy");
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
     area.remove();
   }
-  if (button) {
+  if (ok && button) {
     button.classList.add("done");
     setTimeout(() => button.classList.remove("done"), 1200);
   }
+  if (!ok) toast("复制失败，浏览器不允许写入剪贴板，请手动选中复制", "error");
+  return ok;
 }
 
 // ---- 视图 ----
@@ -753,11 +765,10 @@ function bindEvents() {
   });
   $("cardRows").addEventListener("click", (event) => {
     const button = event.target.closest(".copy-btn");
-    if (button) copyText(button.dataset.code, button).then(() => toast("已复制"));
+    if (button) copyText(button.dataset.code, button).then((ok) => { if (ok) toast("已复制"); });
   });
   on("copyNewButton", "click", async () => {
-    await copyText(state.newCodes.join("\n"));
-    toast(`已复制 ${state.newCodes.length} 张`);
+    if (await copyText(state.newCodes.join("\n"))) toast(`已复制 ${state.newCodes.length} 张`);
   });
 
   document.addEventListener("keydown", (event) => {
