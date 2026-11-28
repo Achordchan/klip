@@ -50,8 +50,8 @@
    - `PUT /admin/import/users/{userId}/snapshot`：请求头 `x-klip-import-version`、`-updated-at`、`-sha256`（必填），以及 `-device-id`、`-created-from`（可空）。按原版本号写入，manifest 保留原来的更新时间等字段。之后新分配的版本号一定比它大。同一份重复导入返回 `existing`。用户已经有更新的快照时返回 409，不会用旧数据覆盖新数据。导入的快照引用按“未知”处理；导入不受套餐容量限制。
    - 代码在 `server/src/index.ts`（路由）、`server/src/db.ts`（`importAccounts`）、`server/src/user_store.ts`（`importSnapshot`）。
 2. **迁移脚本 `tools/migrate_nas_to_cf.py`**：
-   - `--dry-run`：只读取和检查，不发送任何东西。会统计用户、刷新令牌、卡密、订阅、快照、blob 的数量、总大小，以及大约要用掉多少次请求。还会核对 blob 文件名是不是它的 sha256、`snapshot.sqlite` 是不是 manifest 写的 sha256，以及 gzip 压缩后有没有超过 100MB。有任何问题就不发送。
-   - 正式运行：先导账号，再逐个用户导 blob 和快照。快照用 gzip 上传。进度写在 `migrate-state.json` 里，可以中断后接着跑；重跑不会改变已经导入的数据。
+   - `--dry-run`：只读取和检查，不发送任何东西。会统计用户、刷新令牌、卡密、订阅、快照、blob 的数量、总大小，以及大约要用掉多少次请求。还会核对：每个 blob 的内容是不是它文件名的 sha256；`manifest.json` 和 `snapshot.sqlite` 是不是成对存在（只有其中一个说明导出不完整，不能当作“没有快照”迁过去，否则切换后会有旧设备把旧数据传成第一份）；`snapshot.sqlite` 是不是 manifest 写的 sha256；gzip 压缩后有没有超过 100MB；每个用户的密码哈希新服务器能不能验证（旧服务器的两种格式 v2、v3 都能验证，只有迭代次数超过 10 万次的不行）。有任何问题就不发送。验证不了密码的用户，确认后加 `--allow-password-reset` 照样迁过去，脚本会列出他们，切换后要让他们找回密码，或由管理员在后台重置。
+   - 正式运行：先导账号，再逐个用户导 blob 和快照。快照用 gzip 上传。进度写在数据目录旁边的 `migrate-state-<目标服务器>.json` 里，可以中断后接着跑；重跑不会改变已经导入的数据。进度文件记着目标服务器，演练用的进度不会让正式迁移跳过任何东西；目标服务器被清空重来时，要删掉它的进度文件。
    - 管理员密钥只从环境变量 `KLIP_ADMIN_KEY` 读取，不放在命令行里。
 3. **演练测试**：
    - `tools/test_migrate_nas_to_cf.py`：按旧服务器的写法造一份数据（表结构、Python 的时间格式、旧的密码哈希、manifest 和文件夹），迁进本地 `wrangler dev`。然后检查：原密码能登录、原刷新令牌能续期、订阅在、manifest 的版本号和 sha256 不变、快照和 blob 的内容一致、没有订阅的用户照样被拒绝同步、重跑不改变任何东西。

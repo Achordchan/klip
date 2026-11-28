@@ -43,11 +43,17 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def old_hash(password: str) -> str:
-    """nas-agent-py's password_hasher: ASP.NET's format, PBKDF2-SHA512."""
+def old_hash(password: str, iterations: int = 100_000) -> str:
+    """nas-agent-py's password_hasher: ASP.NET's format v3, PBKDF2-SHA512."""
     salt = os.urandom(16)
-    sub = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, 100_000, dklen=32)
-    return base64.b64encode(b"\x01" + struct.pack(">III", 2, 100_000, 16) + salt + sub).decode()
+    sub = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, iterations, dklen=32)
+    return base64.b64encode(b"\x01" + struct.pack(">III", 2, iterations, 16) + salt + sub).decode()
+
+
+def old_hash_v2(password: str) -> str:
+    """The older format the old server also verifies: PBKDF2-SHA1, 1000 times."""
+    salt = os.urandom(16)
+    return base64.b64encode(b"\x00" + salt + hashlib.pbkdf2_hmac("sha1", password.encode(), salt, 1000, dklen=32)).decode()
 
 
 def py_time(t: datetime.datetime) -> str:
@@ -55,10 +61,12 @@ def py_time(t: datetime.datetime) -> str:
 
 
 def write_old_data(root: Path) -> dict:
-    """A data folder of the old server: two users, one with a snapshot and
-    blobs, one without anything synced."""
+    """A data folder of the old server: alice with a snapshot and blobs; bob
+    without anything synced; carol with a password hash of the older format;
+    dave with one of more iterations than the new server can verify."""
     now = datetime.datetime.now(datetime.timezone.utc)
     alice, bob = "6f1c2d3e-0000-4000-8000-00000000a11c", "6f1c2d3e-0000-4000-8000-000000000b0b"
+    carol, dave = "6f1c2d3e-0000-4000-8000-0000000ca201", "6f1c2d3e-0000-4000-8000-00000000da7e"
     conn = sqlite3.connect(root / "subscriptions.db")
     conn.executescript("""
 CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, tier TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -71,6 +79,8 @@ CREATE TABLE password_verification_codes (id TEXT PRIMARY KEY, email TEXT NOT NU
     conn.executemany("INSERT INTO users VALUES (?,?,?,?,?,?)", [
         (alice, "alice@example.com", old_hash("alice-password"), "Mini", created, created),
         (bob, "bob@example.com", old_hash("bob-password"), None, created, created),
+        (carol, "carol@example.com", old_hash_v2("carol-password"), None, created, created),
+        (dave, "dave@example.com", old_hash("dave-password", 200_000), None, created, created),
     ])
     refresh = "alice-refresh-token-from-the-old-server"
     conn.executemany("INSERT INTO refresh_tokens VALUES (?,?,?,?,?)", [
@@ -116,6 +126,72 @@ def call(url: str, method: str = "GET", body: bytes | None = None, token: str | 
         return e.code, e.read()
 
 
+def migrate(data: Path, *extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(HERE / "migrate_nas_to_cf.py"), "--data", str(data), *extra],
+                          env={**os.environ, "KLIP_ADMIN_KEY": ADMIN_KEY}, capture_output=True, text=True)
+
+
+class Preflight(unittest.TestCase):
+    """What is found before anything is sent; no server needed."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="klip-preflight-"))
+        self.data = self.tmp / "data"
+        self.data.mkdir()
+        self.old = write_old_data(self.data)
+        self.alice = self.data / self.old["alice"]
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def dry(self) -> subprocess.CompletedProcess:
+        return migrate(self.data, "--dry-run", "--allow-password-reset")
+
+    def test_whole(self) -> None:
+        r = self.dry()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("PASSWORD RESET NEEDED: dave@example.com", r.stdout)
+
+    def test_a_manifest_without_its_snapshot(self) -> None:
+        (self.alice / "snapshot.sqlite").unlink()
+        r = self.dry()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("manifest.json is there but snapshot.sqlite is not", r.stdout)
+
+    def test_a_snapshot_without_its_manifest(self) -> None:
+        (self.alice / "manifest.json").unlink()
+        r = self.dry()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("snapshot.sqlite is there but manifest.json is not", r.stdout)
+
+    def test_a_manifest_that_cannot_be_read(self) -> None:
+        (self.alice / "manifest.json").write_text("{not json")
+        r = self.dry()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("PROBLEM:", r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_a_corrupted_blob(self) -> None:
+        sha, _ = self.old["blobs"][0]
+        (self.alice / "blobs" / sha[:2] / sha[2:4] / f"{sha}.blob").write_bytes(b"something else")
+        r = self.dry()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("the content is not what its name says", r.stdout)
+
+    def test_the_progress_of_another_server(self) -> None:
+        # A rehearsal's progress does not make the real move skip anything.
+        (self.tmp / "migrate-state-rehearsal.json").write_text(json.dumps({"server": "http://127.0.0.1:1", "blobs": {}, "snapshots": {}}))
+        r = migrate(self.data, "--server", "https://klip.example.com", "--allow-password-reset",
+                    "--state", str(self.tmp / "migrate-state-rehearsal.json"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is the progress of a move to http://127.0.0.1:1", r.stderr)
+        # And by default each destination has its own file.
+        legacy = self.tmp / "migrate-state.json"
+        legacy.write_text(json.dumps({"blobs": {}, "snapshots": {}}))
+        r = migrate(self.data, "--server", "https://klip.example.com", "--allow-password-reset", "--state", str(legacy))
+        self.assertIn("an unknown server", r.stderr)
+
+
 @unittest.skipUnless(shutil.which("node") and WRANGLER.exists(), "needs node and npm install in server/")
 class MigrateRehearsal(unittest.TestCase):
     def setUp(self) -> None:
@@ -153,23 +229,38 @@ class MigrateRehearsal(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def migrate(self, data: Path, *extra: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, str(HERE / "migrate_nas_to_cf.py"), "--data", str(data), *extra],
-                              env={**os.environ, "KLIP_ADMIN_KEY": ADMIN_KEY}, capture_output=True, text=True)
+        return migrate(data, *extra)
 
     def test_move(self) -> None:
         data = self.tmp / "maccy-agent-data"
         data.mkdir()
         old = write_old_data(data)
 
+        # Dave's hash cannot be verified on the new server: nothing is sent
+        # until that is accepted.
         dry = self.migrate(data, "--dry-run")
+        self.assertEqual(dry.returncode, 1, dry.stdout + dry.stderr)
+        self.assertIn("PROBLEM: dave@example.com: the password hash has 200000 iterations", dry.stdout)
+        refused = self.migrate(data, "--server", self.url)
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+        self.assertIn("not sent", refused.stdout)
+
+        dry = self.migrate(data, "--dry-run", "--allow-password-reset")
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
-        self.assertIn("to move: 2 users, 1 snapshots, 2 blobs", dry.stdout)
+        self.assertIn("to move: 4 users, 1 snapshots, 2 blobs", dry.stdout)
         self.assertIn("refresh tokens still valid 1", dry.stdout)
 
-        run = self.migrate(data, "--server", self.url)
+        run = self.migrate(data, "--server", self.url, "--allow-password-reset")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn("users: {'inserted': 2, 'skipped': 0, 'invalid': 0}", run.stdout)
+        self.assertIn("users: {'inserted': 4, 'skipped': 0, 'invalid': 0, 'passwordResetNeeded': ['dave@example.com']}", run.stdout)
+        self.assertIn("PASSWORD RESET NEEDED: dave@example.com", run.stdout)
         self.assertIn("refreshTokens: {'inserted': 1, 'skipped': 0, 'invalid': 0}", run.stdout)
+
+        # Carol's older hash is verified as the old server verified it.
+        code, body = call(self.url + "/auth/login", "POST", json.dumps({"email": "carol@example.com", "password": "carol-password"}).encode())
+        self.assertEqual(code, 200, body)
+        code, _ = call(self.url + "/auth/login", "POST", json.dumps({"email": "carol@example.com", "password": "wrong"}).encode())
+        self.assertEqual(code, 400)
 
         # The same password, the same refresh token, the subscription.
         code, body = call(self.url + "/auth/login", "POST", json.dumps({"email": "alice@example.com", "password": "alice-password"}).encode())
@@ -201,11 +292,14 @@ class MigrateRehearsal(unittest.TestCase):
         self.assertEqual(call(self.url + "/sync/manifest", token=json.loads(body)["accessToken"])[0], 403)
 
         # Again, from the state file and without it: nothing changes.
-        again = self.migrate(data, "--server", self.url)
+        again = self.migrate(data, "--server", self.url, "--allow-password-reset")
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
-        self.assertIn("users: {'inserted': 0, 'skipped': 2, 'invalid': 0}", again.stdout)
-        (data.parent / "migrate-state.json").unlink()
-        fresh = self.migrate(data, "--server", self.url)
+        self.assertIn("users: {'inserted': 0, 'skipped': 4, 'invalid': 0,", again.stdout)
+        states = list(data.parent.glob("migrate-state-*.json"))
+        self.assertEqual(len(states), 1, states)
+        self.assertEqual(json.loads(states[0].read_text())["server"], self.url)
+        states[0].unlink()
+        fresh = self.migrate(data, "--server", self.url, "--allow-password-reset")
         self.assertEqual(fresh.returncode, 0, fresh.stdout + fresh.stderr)
         code, body = call(self.url + "/sync/manifest", token=access)
         self.assertEqual(json.loads(body)["latest"]["version"], old["version"])

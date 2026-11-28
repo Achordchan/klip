@@ -2,6 +2,7 @@
 
 import type { Env, TierPolicies, TierPolicy } from "./env";
 import { DEFAULT_TIERS, getTierPolicy, normalizeTierName, tierKey } from "./env";
+import { passwordHashSupported } from "./crypto";
 import { DAY_MS, PASSWORD_CODE_DIGITS, PASSWORD_CODE_MAX_ATTEMPTS, PASSWORD_CODE_RESEND_COOLDOWN_SECONDS, PASSWORD_CODE_TTL_MINUTES, newId, normalizeEmail, nowIso, parseUtc, sha256Hex } from "./util";
 
 export interface UserRow {
@@ -418,6 +419,8 @@ export interface ImportCount {
   inserted: number;
   skipped: number; // 已经在了（同一个主键或邮箱）
   invalid: number;
+  /** 只有 users 有：密码哈希在这里验证不了的用户（邮箱）。照样导入，导入后要找回密码或由管理员重置。 */
+  passwordResetNeeded?: string[];
 }
 
 /** 时间统一成本服务的写法（toISOString）：D1 里的过期时间按字符串比较，旧服务器写的是 Python 的 isoformat。 */
@@ -454,6 +457,7 @@ export async function importAccounts(env: Env, p: ImportAccounts): Promise<Recor
     }
     out[name] = count;
   };
+  const resetNeeded: string[] = [];
   await run("users", p.users, (r) => {
     const id = importText(r.id, 128);
     const email = importText(r.email, 320)?.toLowerCase();
@@ -462,6 +466,7 @@ export async function importAccounts(env: Env, p: ImportAccounts): Promise<Recor
     const created = importTime(r.created_at, false);
     const updated = importTime(r.updated_at, false);
     if (!id || !email || !hash || tier === undefined || !created || !updated) return null;
+    if (!passwordHashSupported(hash)) resetNeeded.push(email);
     return env.DB.prepare("INSERT OR IGNORE INTO users (id,email,password_hash,tier,storage_bytes,created_at,updated_at) VALUES (?,?,?,?,0,?,?)").bind(
       id,
       email,
@@ -471,6 +476,7 @@ export async function importAccounts(env: Env, p: ImportAccounts): Promise<Recor
       updated,
     );
   });
+  if (out.users) out.users.passwordResetNeeded = resetNeeded;
   await run("refreshTokens", p.refreshTokens, (r) => {
     const hash = typeof r.token_hash === "string" && /^[0-9a-f]{64}$/.test(r.token_hash) ? r.token_hash : undefined;
     const user = importText(r.user_id, 128);

@@ -144,7 +144,7 @@ curl -X POST https://klip.achord.cn/admin/user/reset-storage \
 
 ## 密码哈希的限制
 
-密码用 PBKDF2-SHA512、100000 次迭代存储（ASP.NET Core Identity v3 格式）。Workers 运行时的 PBKDF2 单次最多只能算 100000 次迭代，所以迭代次数更高的哈希在这里无法验证，会被当作密码错误。目前库里的哈希都是这个后端自己按 100000 次生成的，不受影响。将来如果从别处导入账号，迭代次数更高的用户需要走“找回密码”，或者由管理员在后台重置密码（`POST /admin/user/reset-password`）。
+密码用 PBKDF2-SHA512、100000 次迭代存储（ASP.NET Core Identity v3 格式）。Workers 运行时的 PBKDF2 单次最多只能算 100000 次迭代，所以迭代次数更高的哈希在这里无法验证，会被当作密码错误。旧服务器的两种哈希格式（v3，以及更早的 v2：PBKDF2-SHA1、1000 次）都能验证。旧服务器生成的都是 100000 次，不受影响；迁移脚本导入前会逐个检查，万一有迭代次数更高的，导入时会列出这些用户，他们需要走“找回密码”，或者由管理员在后台重置密码（`POST /admin/user/reset-password`）。
 
 ## 日常
 

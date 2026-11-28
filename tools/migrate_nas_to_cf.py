@@ -12,10 +12,12 @@ admin import routes of the new server:
 
 A device that synced with the old server then finds the same version on the
 new one and has nothing to do. Old backups are not moved: they stay in the
-export. Everything is checked before it is sent (a blob's name is its
-checksum, a snapshot's checksum is the manifest's), and every step can be
-run again: what is there is not changed, and what this run sent is written to
-a state file, so an interrupted run goes on where it stopped.
+export. Everything is checked before it is sent (a blob's content is the
+checksum of its name, a manifest and its snapshot are both there and agree,
+the new server can verify each password hash), and every step can be run
+again: what is there is not changed, and what this run sent is written to a
+state file of that destination, so an interrupted run goes on where it
+stopped.
 
     # what there is, nothing sent
     python3 tools/migrate_nas_to_cf.py --data ./maccy-agent-data --dry-run
@@ -28,12 +30,15 @@ See docs/migrate-sync-to-cf.md for the day of the move.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import datetime
 import gzip
 import hashlib
 import json
 import os
 import sqlite3
+import struct
 import sys
 import time
 import urllib.error
@@ -43,6 +48,7 @@ from pathlib import Path
 
 BATCH = 200          # rows per accounts request
 REQUEST_LIMIT = 100 * 1024 * 1024  # the free plan's largest request body
+MAX_ITERATIONS = 100_000  # the most PBKDF2 iterations the new server can verify (server/src/crypto.ts)
 
 
 def safe_segment(value: str) -> str:
@@ -69,6 +75,29 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def hash_problem(stored: str | None) -> str | None:
+    """Why the new server could not verify this password hash, or None. The
+    same rule as parseHash in server/src/crypto.ts: v2 (0x00, PBKDF2-SHA1,
+    1000 times, 49 bytes) or v3 (0x01) with a known prf, at most 100,000
+    iterations, a salt of 16 bytes or more."""
+    try:
+        d = base64.b64decode((stored or "").encode("ascii"), validate=True)
+    except (binascii.Error, UnicodeEncodeError, ValueError):
+        return "not base64"
+    if len(d) == 49 and d[0] == 0x00:
+        return None
+    if len(d) < 13 or d[0] != 0x01:
+        return "not an ASP.NET v2/v3 hash"
+    prf, iterations, salt = struct.unpack(">III", d[1:13])
+    if prf not in (0, 1, 2):
+        return f"unknown prf {prf}"
+    if iterations < 1 or iterations > MAX_ITERATIONS:
+        return f"{iterations} iterations (the new server verifies at most {MAX_ITERATIONS})"
+    if salt < 16 or len(d) < 13 + salt + 16:
+        return "a salt or key too short"
+    return None
 
 
 def read_accounts(db: Path) -> dict:
@@ -106,7 +135,11 @@ class Problem(Exception):
 
 def user_files(data: Path, user_id: str) -> tuple[list[tuple[str, Path]], dict | None, Path | None]:
     """The blobs of a user (checksum, file), its manifest's latest entry and
-    its snapshot. A blob whose name is not its checksum is a Problem."""
+    its snapshot. Problems: a blob whose content is not the checksum of its
+    name, a manifest without its snapshot or a snapshot without its manifest
+    (an export that is not whole: the old server writes both or neither, and
+    moving such a user without a snapshot would let a stale device seed the
+    new cloud), a manifest that cannot be read."""
     root = data / safe_segment(user_id)
     blobs = []
     if (root / "blobs").is_dir():
@@ -114,12 +147,23 @@ def user_files(data: Path, user_id: str) -> tuple[list[tuple[str, Path]], dict |
             sha = p.stem.lower()
             if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
                 raise Problem(f"{p}: not a blob name")
+            if sha256_file(p) != sha:
+                raise Problem(f"{p}: the content is not what its name says")
             blobs.append((sha, p))
-    latest, snap = None, None
-    if (root / "manifest.json").is_file() and (root / "snapshot.sqlite").is_file():
-        latest = json.loads((root / "manifest.json").read_text(encoding="utf-8")).get("latest") or {}
-        snap = root / "snapshot.sqlite"
-    return blobs, latest, snap
+    manifest, snapshot = root / "manifest.json", root / "snapshot.sqlite"
+    if manifest.is_file() != snapshot.is_file():
+        have, missing = (manifest, snapshot) if manifest.is_file() else (snapshot, manifest)
+        raise Problem(f"{have} is there but {missing.name} is not: the export is not whole")
+    if not manifest.is_file():
+        return blobs, None, None
+    try:
+        doc = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise Problem(f"{manifest}: {e}") from None
+    latest = doc.get("latest") if isinstance(doc, dict) else None
+    if not isinstance(latest, dict):
+        raise Problem(f"{manifest}: no latest entry")
+    return blobs, latest, snapshot
 
 
 class Server:
@@ -152,8 +196,10 @@ def main() -> int:
     ap.add_argument("--data", required=True, help="the old server's data folder (subscriptions.db and the users' folders)")
     ap.add_argument("--server", default="", help="the new server, e.g. https://klip.achord.cn")
     ap.add_argument("--dry-run", action="store_true", help="read and check everything, send nothing")
-    ap.add_argument("--state", default="", help="progress file (default: migrate-state.json next to the data folder)")
+    ap.add_argument("--state", default="", help="progress file (default: migrate-state-<server>.json next to the data folder)")
     ap.add_argument("--user", default="", help="only this user id (after the accounts)")
+    ap.add_argument("--allow-password-reset", action="store_true",
+                    help="move users whose password hash the new server cannot verify; they must reset the password afterwards")
     a = ap.parse_args()
 
     data = Path(a.data).resolve()
@@ -164,9 +210,13 @@ def main() -> int:
     users = [u for u in accounts["users"] if not a.user or u["id"] == a.user]
 
     # Look at everything first: what would be sent, and whether it is whole.
-    plan, problems = [], []
+    plan, problems, resets = [], [], []
     total_blobs = total_bytes = 0
     for u in users:
+        why = hash_problem(u.get("password_hash"))
+        if why:
+            # Moved, the user could not sign in with their password.
+            (resets if a.allow_password_reset else problems).append(f"{u['email']}: the password hash has {why}")
         try:
             blobs, latest, snap = user_files(data, u["id"])
         except Problem as e:
@@ -198,6 +248,10 @@ def main() -> int:
     print(f"requests: about {2 * (total_blobs + len(plan)) + 10} of the 100,000 a day of the free plan")
     for p in problems:
         print("PROBLEM:", p)
+    if any("the password hash" in p for p in problems):
+        print("  (with --allow-password-reset they are moved anyway, and must reset the password on the new server)")
+    for r in resets:
+        print("PASSWORD RESET NEEDED:", r)
     if a.dry_run:
         return 1 if problems else 0
     if problems:
@@ -208,8 +262,15 @@ def main() -> int:
         raise SystemExit("--server and KLIP_ADMIN_KEY (the ADMIN_KEY of the new server) are needed to send")
     srv = Server(a.server, key)
 
-    state_path = Path(a.state) if a.state else data.parent / "migrate-state.json"
-    state = json.loads(state_path.read_text()) if state_path.exists() else {"blobs": {}, "snapshots": {}}
+    # Progress belongs to one destination: a rehearsal's must not make the
+    # real move skip what only the rehearsal server got.
+    dest = urllib.parse.urlsplit(srv.url)
+    dest_id = f"{dest.scheme}://{dest.netloc.lower()}{dest.path}"
+    state_path = Path(a.state) if a.state else data.parent / f"migrate-state-{safe_segment(dest.netloc.lower())}.json"
+    state = json.loads(state_path.read_text()) if state_path.exists() else {"server": dest_id, "blobs": {}, "snapshots": {}}
+    if state.get("server") != dest_id:
+        raise SystemExit(f"{state_path} is the progress of a move to {state.get('server') or 'an unknown server'}, "
+                         f"not {dest_id}: use another --state (or delete it if that server was reset)")
 
     def save() -> None:
         tmp = state_path.with_suffix(".tmp")
@@ -225,9 +286,14 @@ def main() -> int:
                 r = srv.call("POST", "/admin/import/accounts", json.dumps({name: rows[i:i + BATCH]}).encode(),
                              {"Content-Type": "application/json"})
                 t = totals.setdefault(name, {"inserted": 0, "skipped": 0, "invalid": 0})
-                for k in t:
+                for k in ("inserted", "skipped", "invalid"):
                     t[k] += r[name][k]
-            print(f"{name}: {totals.get(name, {'inserted': 0, 'skipped': 0, 'invalid': 0})}")
+                if r[name].get("passwordResetNeeded"):
+                    t.setdefault("passwordResetNeeded", []).extend(r[name]["passwordResetNeeded"])
+            got = totals.get(name, {"inserted": 0, "skipped": 0, "invalid": 0})
+            print(f"{name}: {got}")
+        for email in sorted({e for e in totals.get("users", {}).get("passwordResetNeeded", [])}):
+            print("PASSWORD RESET NEEDED:", email)
         if any(t["invalid"] for t in totals.values()):
             print("PROBLEM: some rows were refused as invalid (see above)")
             return 1
