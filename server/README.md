@@ -58,7 +58,7 @@ npx wrangler secret put SMTP_PASSWORD
 ```
 
 - `AUTH_SIGNING_KEY`：签发令牌的密钥，用一串足够长的随机字符，比如 `openssl rand -base64 48` 的输出。换掉它会让所有人重新登录。
-- `ADMIN_PASSWORD`：后台的**预设**密码，预设登录名是 `wrangler.jsonc` 里的 `ADMIN_EMAIL`（邮箱或任意不含空格的名字，不区分大小写）。用预设账号登录后，后台会马上弹出修改窗口；在后台改过一次账号和密码之后，新的账号存进 D1（表 `admin_account`，密码只存哈希），预设账号就不能再登录了。忘了改过的密码时，删掉这一行就会回到预设账号：`npx wrangler d1 execute DB --remote --command "DELETE FROM admin_account"`。每次改账号都会把“后台令牌的最早签发时间”（表 `admin_token_policy`）推到当时，删掉账号不会动它，所以改账号之前签发的令牌删完之后也不会重新生效。
+- `ADMIN_PASSWORD`：后台的**预设**密码，预设登录名是 `wrangler.jsonc` 里的 `ADMIN_EMAIL`（邮箱或任意不含空格的名字，不区分大小写）。用预设账号登录后，后台会马上弹出修改窗口；在后台改过一次账号和密码之后，新的账号存进 D1（表 `admin_account`，密码只存哈希），预设账号就不能再登录了。忘了改过的密码时，删掉这一行就会回到预设账号：`npx wrangler d1 execute DB --remote --command "DELETE FROM admin_account"`。每次改账号都会换一个新的“后台令牌纪元”（表 `admin_token_policy`），令牌上带着登录时读到的纪元，对不上就作废；删掉账号不会动纪元，所以改账号之前（包括同时）签发的令牌删完之后也不会重新生效。
 - `ADMIN_KEY`（可选）：后台的固定密钥，用来写脚本调后台接口。不设就只能用账号和密码登录后台。
 - 邮件：`wrangler.jsonc` 里填 `SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_FROM`。465 端口设 `SMTP_SSL` 为 `true`；587 端口设 `SMTP_SSL` 为 `false`、`SMTP_STARTTLS` 为 `true`。Cloudflare 不允许连 25 端口。
 

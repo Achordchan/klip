@@ -291,28 +291,32 @@ export interface AdminAccountRow {
 
 export interface AdminAuthState {
   account: AdminAccountRow | null;
-  /** 早于这个时间（毫秒）签发的后台令牌一律作废；从没改过账号时是 0。 */
-  notBeforeMs: number;
+  /** 后台令牌的纪元，见 migrations/0002_admin_account.sql。 */
+  epoch: string;
 }
 
+/** 从没改过账号时的纪元。随机生成的纪元不会等于它。 */
+export const INITIAL_ADMIN_TOKEN_EPOCH = "initial";
+
+/** 账号和纪元在一个批次里读，两者是同一时刻的。 */
 export async function getAdminAuthState(env: Env): Promise<AdminAuthState> {
   const [account, policy] = await env.DB.batch([
     env.DB.prepare("SELECT login,password_hash,generation FROM admin_account WHERE id=1"),
-    env.DB.prepare("SELECT not_before_ms FROM admin_token_policy WHERE id=1"),
+    env.DB.prepare("SELECT epoch FROM admin_token_policy WHERE id=1"),
   ]);
   return {
     account: (account.results[0] as AdminAccountRow | undefined) ?? null,
-    notBeforeMs: Number((policy.results[0] as { not_before_ms: number } | undefined)?.not_before_ms ?? 0),
+    epoch: (policy.results[0] as { epoch: string } | undefined)?.epoch ?? INITIAL_ADMIN_TOKEN_EPOCH,
   };
 }
 
 /**
- * 换成新的账号和密码，生成新的 generation，并把令牌的最早签发时间推到 notBeforeMs。
+ * 换成新的账号和密码（新的 generation），同时换一个新的令牌纪元。
  * expectedGeneration 是读到的 generation（还没有这一行时是 null）：期间别人先改了，就什么都不写，返回 false。
  * 两条语句在一个批次（事务）里，令牌策略只在账号真的写进去时才更新。
  */
 export async function replaceAdminAccount(
-  env: Env, expectedGeneration: string | null, login: string, passwordHash: string, generation: string, notBeforeMs: number,
+  env: Env, expectedGeneration: string | null, login: string, passwordHash: string, generation: string, epoch: string,
 ): Promise<boolean> {
   const now = nowIso();
   const write = expectedGeneration === null
@@ -321,9 +325,9 @@ export async function replaceAdminAccount(
     : env.DB.prepare("UPDATE admin_account SET login=?, password_hash=?, generation=?, updated_at=? WHERE id=1 AND generation=?")
         .bind(login, passwordHash, generation, now, expectedGeneration);
   const policy = env.DB.prepare(
-    `INSERT INTO admin_token_policy (id,not_before_ms) SELECT 1, ? WHERE EXISTS (SELECT 1 FROM admin_account WHERE id=1 AND generation=?)
-     ON CONFLICT(id) DO UPDATE SET not_before_ms=MAX(not_before_ms, excluded.not_before_ms)`,
-  ).bind(notBeforeMs, generation);
+    `INSERT INTO admin_token_policy (id,epoch) SELECT 1, ? WHERE EXISTS (SELECT 1 FROM admin_account WHERE id=1 AND generation=?)
+     ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch`,
+  ).bind(epoch, generation);
   const [result] = await env.DB.batch([write, policy]);
   return result.meta.changes === 1;
 }

@@ -9,10 +9,11 @@ CREATE TABLE IF NOT EXISTS admin_account (
   updated_at TEXT NOT NULL
 );
 
--- 后台令牌的最早签发时间（毫秒）：早于它签发的令牌一律作废。每次改账号时更新。
+-- 后台令牌的纪元：每次改账号时换成新的随机串。登录时把核对密码那一刻读到的纪元签进令牌，
+-- 令牌上的纪元和这里的对不上就作废（从没改过账号时没有这一行，纪元算 "initial"）。
 -- 和 admin_account 分开放：找回密码时删掉 admin_account 那一行，这里不动，
 -- 改账号之前签发的旧令牌（包括预设账号的）不会因此重新生效。
 CREATE TABLE IF NOT EXISTS admin_token_policy (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  not_before_ms INTEGER NOT NULL
+  epoch TEXT NOT NULL
 );
