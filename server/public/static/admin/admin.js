@@ -271,6 +271,7 @@ function renderSidePanel(view) {
   show("cardsPanel", view === "cards");
   show("subscriptionPanel", view === "subscriptions");
   show("passwordPanel", view === "subscriptions");
+  show("storagePanel", view === "subscriptions");
 
   const title = $("quickActionsCard").querySelector("h3");
   const desc = $("quickActionsCard").querySelector("p");
@@ -282,7 +283,7 @@ function renderSidePanel(view) {
     desc.textContent = "这一屏只处理卡密生成和库存动作，避免和用户管理混在一起。";
   } else {
     title.textContent = "用户与套餐";
-    desc.textContent = "这一屏集中处理续期、套餐变更和密码重置，不把复杂操作堆在首页。";
+    desc.textContent = "这一屏集中处理续期、套餐变更、密码重置和清空云端数据，不把复杂操作堆在首页。";
   }
 }
 
@@ -354,9 +355,11 @@ async function loadAuthState() {
   const data = await readJson(response);
   cache.auth = data;
   $("adminName").textContent = data.email || localStorage.getItem(STORAGE.email) || "Baymax Ops";
-  $("adminMeta").textContent = data.authType === "legacy-key"
-    ? "旧密钥兼容模式"
-    : (data.accessTokenExpiresAt ? `有效至 ${formatTime(data.accessTokenExpiresAt)}` : "已登录");
+  $("adminMeta").textContent = data.usingPreset
+    ? "预设账号，请尽快修改"
+    : data.authType === "legacy-key"
+      ? "旧密钥兼容模式"
+      : (data.accessTokenExpiresAt ? `有效至 ${formatTime(data.accessTokenExpiresAt)}` : "已登录");
   hideLogin();
 }
 
@@ -407,6 +410,9 @@ async function login(event) {
   $("loginHint").textContent = "登录成功，正在载入后台…";
   await refreshAll();
   toast("后台登录成功");
+  if (data.usingPreset) {
+    openAccountDialog(true);
+  }
 }
 
 function requireTarget() {
@@ -526,6 +532,104 @@ async function resetPassword() {
   toast("用户密码已重置，旧 refresh token 已失效");
 }
 
+async function resetStorage() {
+  const emailOrUserId = requireTarget();
+  if (!emailOrUserId) return;
+  const typed = window.prompt(`将清空 ${emailOrUserId} 在云端的全部快照、备份和图片文件，不能恢复。\n\n确认的话，请再输入一遍这个用户的邮箱或 ID：`);
+  if (typed === null) return;
+  if (typed.trim() !== emailOrUserId) {
+    toast("输入的和上面填的不一致，没有清空");
+    return;
+  }
+  const button = $("resetStorageButton");
+  button.disabled = true;
+  button.textContent = "正在清空…";
+  try {
+    const response = await api("/admin/user/reset-storage", {
+      method: "POST",
+      body: JSON.stringify({ emailOrUserId })
+    });
+    const data = await readJson(response);
+    if (!response.ok) {
+      throw new Error(response.status === 404 ? "找不到这个用户" : (data.error || "清空失败"));
+    }
+    await refreshAll();
+    toast(`已清空 ${data.email || emailOrUserId} 的云端数据，删除 ${data.removedObjects ?? 0} 个文件`);
+  } finally {
+    button.disabled = false;
+    button.textContent = "清空云端数据";
+  }
+}
+
+function openAccountDialog(fromPreset = false) {
+  $("accountForm").reset();
+  $("accountNewLogin").value = (cache.auth && cache.auth.email) || localStorage.getItem(STORAGE.email) || "";
+  $("accountIntro").textContent = fromPreset
+    ? "你正在用预设的账号和密码登录，请现在改成只有你知道的账号和密码。改完之后预设密码就不能再登录了。"
+    : "改完之后，所有已登录的后台都要用新账号重新登录，这个页面会自动换成新登录状态。";
+  $("accountHint").textContent = "账号不区分大小写";
+  $("accountOverlay").classList.add("visible");
+  $("accountCurrentPassword").focus();
+}
+
+function closeAccountDialog() {
+  $("accountOverlay").classList.remove("visible");
+  $("accountForm").reset();
+}
+
+const ACCOUNT_ERRORS = {
+  "current password is incorrect": "当前密码不对",
+  "invalid login": "账号不能为空，也不能有空格，最长 100 个字符",
+  "password must be at least 8 characters": "新密码至少需要 8 位",
+  "admin account changed, please sign in again": "账号刚被别处改过，请重新登录后再改"
+};
+
+async function updateAccount(event) {
+  event.preventDefault();
+  const currentPassword = $("accountCurrentPassword").value;
+  const newLogin = $("accountNewLogin").value.trim();
+  const newPassword = $("accountNewPassword").value;
+  const confirmPassword = $("accountConfirmPassword").value;
+  const hint = $("accountHint");
+  if (!currentPassword) {
+    hint.textContent = "请输入当前密码";
+    return;
+  }
+  if (!newLogin || /\s/.test(newLogin)) {
+    hint.textContent = "新账号不能为空，也不能有空格";
+    return;
+  }
+  if (newPassword.length < 8) {
+    hint.textContent = "新密码至少需要 8 位";
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    hint.textContent = "两次输入的新密码不一致";
+    return;
+  }
+
+  const button = $("accountSaveButton");
+  button.disabled = true;
+  hint.textContent = "正在保存…";
+  try {
+    const response = await api("/admin/account", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newLogin, newPassword })
+    });
+    const data = await readJson(response);
+    if (!response.ok) {
+      hint.textContent = ACCOUNT_ERRORS[data.error] || data.error || "保存失败";
+      return;
+    }
+    setToken(data.accessToken, data.email || newLogin);
+    closeAccountDialog();
+    await refreshAll();
+    toast("账号和密码已更新");
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function handleError(error) {
   const message = error instanceof Error ? error.message : String(error || "请求失败");
   if (message !== "Unauthorized") {
@@ -608,6 +712,22 @@ function bindEvents() {
   $("resetPasswordButton").addEventListener("click", async () => {
     try {
       await resetPassword();
+    } catch (error) {
+      handleError(error);
+    }
+  });
+  $("resetStorageButton").addEventListener("click", async () => {
+    try {
+      await resetStorage();
+    } catch (error) {
+      handleError(error);
+    }
+  });
+  $("accountButton").addEventListener("click", () => openAccountDialog(false));
+  $("accountCancelButton").addEventListener("click", closeAccountDialog);
+  $("accountForm").addEventListener("submit", async (event) => {
+    try {
+      await updateAccount(event);
     } catch (error) {
       handleError(error);
     }

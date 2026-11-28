@@ -280,3 +280,30 @@ export async function verifyPasswordCode(env: Env, email: string, purpose: strin
   }
   return "invalid or expired code";
 }
+
+// ---- 后台管理员账号（见 migrations/0002_admin_account.sql） ----
+
+export interface AdminAccountRow {
+  login: string;
+  password_hash: string;
+  version: number;
+}
+
+export async function getAdminAccount(env: Env): Promise<AdminAccountRow | null> {
+  return env.DB.prepare("SELECT login,password_hash,version FROM admin_account WHERE id=1").first<AdminAccountRow>();
+}
+
+/**
+ * 换成新的账号和密码，版本加一。expectedVersion 是读到的版本（还没有这一行时是 0）：
+ * 期间别人先改了，就什么都不写，返回 null。
+ */
+export async function replaceAdminAccount(env: Env, expectedVersion: number, login: string, passwordHash: string): Promise<number | null> {
+  const version = expectedVersion + 1;
+  const now = nowIso();
+  const result = expectedVersion === 0
+    ? await env.DB.prepare("INSERT INTO admin_account (id,login,password_hash,version,updated_at) VALUES (1,?,?,?,?) ON CONFLICT(id) DO NOTHING")
+        .bind(login, passwordHash, version, now).run()
+    : await env.DB.prepare("UPDATE admin_account SET login=?, password_hash=?, version=?, updated_at=? WHERE id=1 AND version=?")
+        .bind(login, passwordHash, version, now, expectedVersion).run();
+  return result.meta.changes === 1 ? version : null;
+}

@@ -313,6 +313,53 @@ body[data-theme="light"] .nav-item:hover {
   border-color: var(--line);
 }
 
+.btn-danger {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--danger-text);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform .16s ease, background .16s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-danger:hover {
+  transform: translateY(-1px);
+}
+
+.btn-danger:disabled,
+.btn-accent:disabled {
+  opacity: .55;
+  cursor: progress;
+  transform: none;
+}
+
+.danger-note {
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.danger-note strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+
+.side-card .danger-note p {
+  margin: 0;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
 .btn-accent {
   background: var(--accent);
   color: var(--accent-ink);

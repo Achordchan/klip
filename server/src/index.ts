@@ -71,15 +71,60 @@ async function requireUser(request: Request, env: Env): Promise<db.UserRow> {
   return user;
 }
 
-async function requireAdmin(request: Request, env: Env): Promise<{ email: string; authType: string; accessTokenExpiresAt: string | null }> {
+type AdminSession = { email: string; authType: string; accessTokenExpiresAt: string | null; usingPreset: boolean };
+
+/** 管理员密码的哈希和校验放在这个 DO 里做（Worker 里 CPU 不够，见 README）。它不存任何东西。 */
+function adminStub(env: Env) {
+  return env.USER.get(env.USER.idFromName("klip-admin-account"));
+}
+
+/** 后台登录名：邮箱或任意不含空白的名字，不区分大小写。 */
+function normalizeAdminLogin(value: unknown): string {
+  return normalizeEmail(value);
+}
+
+function isValidAdminLogin(login: string): boolean {
+  return login.length >= 1 && login.length <= 100 && !/[\s\x00-\x1f\x7f]/.test(login);
+}
+
+async function requireAdmin(request: Request, env: Env): Promise<AdminSession> {
   const token = bearer(request);
   if (!token) throw new HttpFailure(httpError(401));
-  const adminEmail = normalizeEmail(env.ADMIN_EMAIL);
-  if (env.ADMIN_KEY && token === env.ADMIN_KEY) return { email: adminEmail || "admin", authType: "legacy-key", accessTokenExpiresAt: null };
+  const account = await db.getAdminAccount(env);
+  const adminLogin = account ? account.login : normalizeAdminLogin(env.ADMIN_EMAIL);
+  if (env.ADMIN_KEY && token === env.ADMIN_KEY) {
+    return { email: adminLogin || "admin", authType: "legacy-key", accessTokenExpiresAt: null, usingPreset: !account };
+  }
   const claims = await verifyJwt(token, env.AUTH_SIGNING_KEY, { audience: ADMIN_AUDIENCE, issuer: env.AUTH_ISSUER, leewaySeconds: TOKEN_LEEWAY_SECONDS });
   if (!claims || str(claims.role).trim().toLowerCase() !== "admin") throw new HttpFailure(httpError(401));
+  // 账号或密码改过之后，之前签发的令牌一律作废（没有 ver 的旧令牌算 0）。
+  const tokenVersion = typeof claims.ver === "number" ? claims.ver : 0;
+  if (tokenVersion !== (account?.version ?? 0)) throw new HttpFailure(httpError(401));
   const exp = typeof claims.exp === "number" ? new Date(claims.exp * 1000).toISOString() : null;
-  return { email: normalizeEmail(claims.email) || adminEmail || "admin", authType: "password", accessTokenExpiresAt: exp };
+  return { email: adminLogin || "admin", authType: "password", accessTokenExpiresAt: exp, usingPreset: !account };
+}
+
+async function adminTokenFor(env: Env, login: string, version: number) {
+  const now = Date.now();
+  const iat = Math.floor(now / 1000);
+  const expires = now + ADMIN_TOKEN_HOURS * HOUR_MS;
+  const accessToken = await signJwt(
+    { sub: "admin", email: login, role: "admin", ver: version, iss: env.AUTH_ISSUER, aud: ADMIN_AUDIENCE, nbf: iat, iat, exp: Math.floor(expires / 1000) },
+    env.AUTH_SIGNING_KEY,
+  );
+  return { accessToken, accessTokenExpiresAt: new Date(expires).toISOString(), email: login };
+}
+
+/** 核对管理员登录名和密码。账号改过就按 D1 里的，没改过按 ADMIN_EMAIL / ADMIN_PASSWORD（预设账号）。 */
+async function checkAdminCredentials(env: Env, login: string, password: string): Promise<{ ok: boolean; account: db.AdminAccountRow | null; configured: boolean }> {
+  const account = await db.getAdminAccount(env);
+  if (account) {
+    const ok = login === account.login && password !== "" && (await adminStub(env).verifyPassword(account.password_hash, password));
+    return { ok, account, configured: true };
+  }
+  const presetLogin = normalizeAdminLogin(env.ADMIN_EMAIL);
+  if (!presetLogin || !env.ADMIN_PASSWORD) return { ok: false, account: null, configured: false };
+  return { ok: login === presetLogin && password === env.ADMIN_PASSWORD, account: null, configured: true };
 }
 
 async function accessTokenFor(env: Env, userId: string, email: string) {
@@ -438,17 +483,28 @@ const syncEvents: Handler = async (req, env, ctx) => {
 const adminLogin: Handler = async (req, env) => {
   const p = await readJson(req);
   if (!p) return errorJson(400, "invalid request");
-  const adminEmail = normalizeEmail(env.ADMIN_EMAIL);
-  if (!adminEmail || !env.ADMIN_PASSWORD) return errorJson(503, "admin password login not configured");
-  if (normalizeEmail(p.email) !== adminEmail || str(p.password) !== env.ADMIN_PASSWORD) return httpError(401);
-  const now = Date.now();
-  const iat = Math.floor(now / 1000);
-  const expires = now + ADMIN_TOKEN_HOURS * HOUR_MS;
-  const accessToken = await signJwt(
-    { sub: "admin", email: adminEmail, role: "admin", iss: env.AUTH_ISSUER, aud: ADMIN_AUDIENCE, nbf: iat, iat, exp: Math.floor(expires / 1000) },
-    env.AUTH_SIGNING_KEY,
-  );
-  return json({ accessToken, accessTokenExpiresAt: new Date(expires).toISOString(), email: adminEmail });
+  const login = normalizeAdminLogin(p.email ?? p.login);
+  const check = await checkAdminCredentials(env, login, str(p.password));
+  if (!check.configured) return errorJson(503, "admin password login not configured");
+  if (!check.ok) return httpError(401);
+  return json({ ...(await adminTokenFor(env, login, check.account?.version ?? 0)), usingPreset: !check.account });
+};
+
+/** 改后台登录名和密码：要输对当前密码。改完之后旧令牌全部失效，响应里给一个新令牌。 */
+const adminUpdateAccount: Handler = async (req, env) => {
+  const session = await requireAdmin(req, env);
+  const p = await readJson(req);
+  if (!p) return errorJson(400, "invalid request");
+  const newLogin = normalizeAdminLogin(p.newLogin);
+  const newPassword = str(p.newPassword);
+  if (!isValidAdminLogin(newLogin)) return errorJson(400, "invalid login");
+  if (newPassword.length < 8) return errorJson(400, "password must be at least 8 characters");
+  const check = await checkAdminCredentials(env, normalizeAdminLogin(session.email), str(p.currentPassword));
+  if (!check.ok) return errorJson(400, "current password is incorrect");
+  const hash = await adminStub(env).hashPassword(newPassword);
+  const version = await db.replaceAdminAccount(env, check.account?.version ?? 0, newLogin, hash);
+  if (version === null) return errorJson(409, "admin account changed, please sign in again");
+  return json({ success: true, ...(await adminTokenFor(env, newLogin, version)), usingPreset: false });
 };
 
 const adminMe: Handler = async (req, env) => json(await requireAdmin(req, env));
@@ -568,6 +624,7 @@ const ROUTES: Array<[string, RegExp, Handler]> = [
   ["POST", /^\/admin\/user\/tier$/, adminSetTier],
   ["POST", /^\/admin\/user\/reset-password$/, adminResetPassword],
   ["POST", /^\/admin\/user\/reset-storage$/, adminResetStorage],
+  ["POST", /^\/admin\/account$/, adminUpdateAccount],
 ];
 
 export default {

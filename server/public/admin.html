@@ -59,6 +59,7 @@
         </div>
         <div class="sidebar-aux">
           <button id="themeToggle" class="aux-btn" type="button">切换主题</button>
+          <button id="accountButton" class="aux-btn" type="button">账号密码</button>
           <button id="logoutButton" class="aux-btn" type="button">退出登录</button>
         </div>
       </div>
@@ -205,6 +206,14 @@
               </div>
               <button id="resetPasswordButton" class="btn" type="button">重置用户密码</button>
             </div>
+
+            <div id="storagePanel" class="action-group hidden-panel">
+              <div class="danger-note">
+                <strong>清空云端数据</strong>
+                <p>删掉这个用户在云端的全部快照、备份和图片文件，马上释放空间，不能恢复。用户的设备下次同步时会把本机现有的记录重新传上来。</p>
+              </div>
+              <button id="resetStorageButton" class="btn-danger" type="button">清空云端数据</button>
+            </div>
           </div>
 
           <div class="side-card">
@@ -235,8 +244,8 @@
 
     <div class="action-group">
       <div class="field">
-        <label for="adminEmail">管理员邮箱</label>
-        <input id="adminEmail" type="email" autocomplete="username" placeholder="admin@example.com">
+        <label for="adminEmail">管理员账号</label>
+        <input id="adminEmail" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="账号或邮箱">
       </div>
       <div class="field">
         <label for="adminPassword">管理员密码</label>
@@ -252,6 +261,44 @@
     <div class="status-row">
       <span id="loginHint">等待登录</span>
       <span id="loginExpiry"></span>
+    </div>
+  </form>
+</div>
+
+<div id="accountOverlay" class="login-overlay">
+  <form id="accountForm" class="login-card">
+    <div class="eyebrow">ADMIN ACCOUNT</div>
+    <h2>修改账号和密码</h2>
+    <p id="accountIntro">改完之后，所有已登录的后台都要用新账号重新登录，这个页面会自动换成新登录状态。</p>
+
+    <div class="action-group">
+      <div class="field">
+        <label for="accountCurrentPassword">当前密码</label>
+        <input id="accountCurrentPassword" type="password" autocomplete="current-password" placeholder="请输入现在的密码">
+      </div>
+      <div class="field">
+        <label for="accountNewLogin">新账号</label>
+        <input id="accountNewLogin" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="账号或邮箱，不能有空格">
+      </div>
+      <div class="two-col">
+        <div class="field">
+          <label for="accountNewPassword">新密码</label>
+          <input id="accountNewPassword" type="password" autocomplete="new-password" placeholder="至少 8 位">
+        </div>
+        <div class="field">
+          <label for="accountConfirmPassword">再输一次</label>
+          <input id="accountConfirmPassword" type="password" autocomplete="new-password" placeholder="和新密码一致">
+        </div>
+      </div>
+    </div>
+
+    <div class="login-actions">
+      <button id="accountSaveButton" class="btn-accent" type="submit">保存</button>
+      <button id="accountCancelButton" class="btn" type="button">取消</button>
+    </div>
+
+    <div class="status-row">
+      <span id="accountHint">账号不区分大小写</span>
     </div>
   </form>
 </div>
