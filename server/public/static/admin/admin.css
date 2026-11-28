@@ -676,6 +676,15 @@ body[data-theme="light"] .overlay { background: rgba(241, 237, 230, 0.7); }
 
 @media (max-width: 1180px) {
   .workspace.with-panel { grid-template-columns: minmax(0, 1fr); }
+  /* 套餐整行要 1150 以上才放得下，再窄就分三行：套餐和人数；容量；天数和按钮。 */
+  .tiers-table .thead { display: none; }
+  .tiers-table .row { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; padding: 14px 16px; }
+  .tiers-table .row > :nth-child(3) { grid-row: 2; grid-column: 1 / -1; }
+  .tiers-table .row > :nth-child(4) { grid-row: 3; grid-column: 1; }
+  .tiers-table .row > :nth-child(5) { grid-row: 3; grid-column: 2; }
+  .tiers-table .capacity-field { max-width: 420px; }
+  .capacity-field input { flex: 1; width: auto; }
+
   .panel {
     position: fixed;
     top: 16px;
@@ -720,11 +729,6 @@ body[data-theme="light"] .overlay { background: rgba(241, 237, 230, 0.7); }
   /* 和上面“面板打开时”的规则一样具体，手机上选中用户后仍是两列。 */
   .with-panel .users-table .thead, .with-panel .users-table .row { grid-template-columns: 1fr auto; }
   .cards-table .row > :nth-child(2), .cards-table .row > :nth-child(4), .cards-table .row > :nth-child(5) { display: none; }
-  .tiers-table .row { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; padding: 14px 16px; }
-  .tiers-table .row > :nth-child(3) { grid-row: 2; grid-column: 1 / -1; }
-  .tiers-table .row > :nth-child(4) { grid-row: 3; grid-column: 1; }
-  .tiers-table .row > :nth-child(5) { grid-row: 3; grid-column: 2; }
-  .capacity-field input { flex: 1; width: auto; }
 }
 
 /* 手机上导航只留图标，文字留给读屏。 */

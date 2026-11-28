@@ -19,7 +19,7 @@ const state = {
   newCodes: [],
   // 每个列表的请求序号和“本地改动”序号：只有最后发出、而且发出之后本地没有再改过的那次刷新才会写回，
   // 晚到的旧响应不会盖掉更新的状态（每次改动之后都会再刷新一次，最终一定和服务端对上）。
-  seq: { users: { load: 0, mutation: 0 }, cards: { load: 0, mutation: 0 } }
+  seq: { users: { load: 0, mutation: 0 }, cards: { load: 0, mutation: 0 }, tiers: { load: 0, mutation: 0 } }
 };
 
 function beginLoad(list) {
@@ -209,7 +209,9 @@ async function loadCards() {
 }
 
 async function loadTiers() {
+  const ticket = beginLoad("tiers");
   const data = await api("/admin/tiers");
+  if (!isCurrentLoad("tiers", ticket)) return;
   setTiers(data.tiers);
   if (data.limits) state.tierLimits = data.limits;
   state.loaded.tiers = true;
@@ -673,6 +675,7 @@ function syncTierRow(row) {
 
 /** 保存或恢复默认之后，用户列表里这个套餐的上限和超额马上跟着变，再在后台对一次服务端。 */
 function applyTierToUsers(tiers) {
+  markMutated("users");
   const byName = new Map(tiers.map((t) => [t.tier, t]));
   state.users = state.users.map((user) => {
     const tier = byName.get(user.tier);
@@ -712,6 +715,7 @@ async function saveTier(row, button) {
   if (!confirmTierChange(tier, bytes, days)) return;
   await withBusy(button, async () => {
     const data = await api("/admin/tiers", { tier: tier.tier, storageLimitBytes: bytes, retentionDays: days });
+    markMutated("tiers");
     setTiers(data.tiers);
     applyTierToUsers(state.tiers);
     rerenderTierRow(row, tier.tier);
@@ -726,6 +730,7 @@ async function resetTier(row, button) {
   if (!confirmTierChange(tier, tier.defaultStorageLimitBytes, tier.defaultRetentionDays)) return;
   await withBusy(button, async () => {
     const data = await api("/admin/tiers", { tier: tier.tier, reset: true });
+    markMutated("tiers");
     setTiers(data.tiers);
     applyTierToUsers(state.tiers);
     rerenderTierRow(row, tier.tier);
@@ -852,7 +857,7 @@ async function updateAccount(event) {
       // 新令牌已经存好，收起登录框，并把那段时间被拒的数据重新拉一遍。
       $("loginOverlay").classList.remove("visible");
       $("loginHint").textContent = "";
-      syncInBackground(() => Promise.all([loadUsers(), loadCards()]));
+      syncInBackground(() => Promise.all([loadUsers(), loadCards(), loadTiers()]));
       toast("账号和密码已更新");
     } catch (error) {
       if (error instanceof Unauthorized) return;
