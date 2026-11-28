@@ -380,7 +380,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--bg-panel);
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .thead, .row {
@@ -626,14 +627,15 @@ body[data-theme="light"] .overlay { background: rgba(241, 237, 230, 0.7); }
 
 /* ---- 窄屏 ---- */
 
-/* 面板打开时表格让出位置：先收起用量列，状态列一直留着。 */
+/* 宽度按“侧栏 220 + 内边距 64 + 外边距 32”算：面板打开时表格并排要 1150 以上，
+   不开面板时完整五列要 1010 以上；放不下就先收起用量列，状态列一直留着。 */
 @media (max-width: 1320px) {
   .workspace.with-panel { grid-template-columns: minmax(0, 1fr) 320px; }
   .with-panel .users-table .thead, .with-panel .users-table .row { grid-template-columns: minmax(160px, 1.6fr) 56px minmax(100px, .9fr) 96px; }
   .with-panel .users-table .thead > :nth-child(3), .with-panel .users-table .row > :nth-child(3) { display: none; }
 }
 
-@media (max-width: 1000px) {
+@media (max-width: 1180px) {
   .workspace.with-panel { grid-template-columns: minmax(0, 1fr); }
   .panel {
     position: fixed;
@@ -645,6 +647,13 @@ body[data-theme="light"] .overlay { background: rgba(241, 237, 230, 0.7); }
     box-shadow: var(--shadow-lg);
     z-index: 30;
   }
+}
+
+@media (max-width: 1040px) {
+  .users-table .thead, .users-table .row { grid-template-columns: minmax(160px, 1.6fr) 56px minmax(100px, .9fr) 96px; }
+  .users-table .thead > :nth-child(3), .users-table .row > :nth-child(3) { display: none; }
+  .cards-table .thead, .cards-table .row { grid-template-columns: minmax(190px, 1.4fr) 48px 64px minmax(120px, 1fr); }
+  .cards-table .thead > :nth-child(5), .cards-table .row > :nth-child(5) { display: none; }
 }
 
 @media (max-width: 860px) {

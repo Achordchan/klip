@@ -153,8 +153,12 @@ async function api(path, body) {
   }
   const response = await fetch(path, options);
   if (response.status === 401) {
-    clearToken();
-    showLogin("登录已失效，请重新登录");
+    // 只有现在这个令牌被拒才退出登录。请求发出后令牌已经换过（比如刚改了账号密码），
+    // 旧令牌被拒是预料之中的，不能因此清掉新令牌。
+    if (getToken() === token) {
+      clearToken();
+      showLogin("登录已失效，请重新登录");
+    }
     throw new Unauthorized();
   }
   const data = await readJson(response);
