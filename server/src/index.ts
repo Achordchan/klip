@@ -1,7 +1,7 @@
 // Klip 云同步后端入口。接口与旧版（nas-agent-py）保持一致，客户端无需改动。
 
 import type { Env } from "./env";
-import { SUPPORTED_TIERS, getTierPolicy, normalizeTierName } from "./env";
+import { SUPPORTED_TIERS, TIER_LIMITS, getTierPolicy, normalizeTierName, tierKey } from "./env";
 import { type Claims, signJwt, verifyJwt } from "./crypto";
 import * as db from "./db";
 import { blobKey, manifestKey, MAX_CHECK_HASHES, MAX_DECLARED_REFS, UserStore } from "./user_store";
@@ -190,15 +190,28 @@ function tokenIssue(request: Request): { issuedMs: number; unique: boolean } {
   }
 }
 
-/** 订阅有效且分配了档位才能同步。 */
+/** 订阅有效且分配了档位才能同步。只读的同步接口用不到容量，不读套餐设置。 */
 async function requireSync(request: Request, env: Env) {
   const user = await requireUser(request, env);
-  if (!db.isActive(await db.getSubscription(env, user.id))) {
-    throw new HttpFailure(json({ code: "subscription_expired", error: "subscription expired" }, 403));
-  }
-  const tier = getTierPolicy(user.tier);
+  checkSyncAllowed(user, await db.getSubscription(env, user.id));
+  return { user };
+}
+
+/** 上传用：另外带上这个用户套餐现在的容量和保留天数（和订阅一起读），随上传交给 DO。 */
+async function requireUpload(request: Request, env: Env) {
+  const user = await requireUser(request, env);
+  const [expiresAt, policies] = await Promise.all([db.getSubscription(env, user.id), db.loadTierPolicies(env)]);
+  checkSyncAllowed(user, expiresAt);
+  const tier = getTierPolicy(policies, user.tier);
   if (!tier) throw new HttpFailure(json({ code: "tier_not_assigned", error: "tier not assigned" }, 403));
   return { user, tier };
+}
+
+function checkSyncAllowed(user: db.UserRow, expiresAt: string | null): void {
+  if (!db.isActive(expiresAt)) {
+    throw new HttpFailure(json({ code: "subscription_expired", error: "subscription expired" }, 403));
+  }
+  if (normalizeTierName(user.tier) === null) throw new HttpFailure(json({ code: "tier_not_assigned", error: "tier not assigned" }, 403));
 }
 
 // ---- 首页与健康检查 ----
@@ -324,8 +337,8 @@ const passwordChange: Handler = async (req, env) => {
 
 const subscriptionStatus: Handler = async (req, env) => {
   const user = await requireUser(req, env);
-  const expiresAt = await db.getSubscription(env, user.id);
-  const tier = getTierPolicy(user.tier);
+  const [expiresAt, policies] = await Promise.all([db.getSubscription(env, user.id), db.loadTierPolicies(env)]);
+  const tier = getTierPolicy(policies, user.tier);
   const storageBytes = user.storage_bytes ?? 0;
   return json({
     subscribed: db.isActive(expiresAt),
@@ -385,7 +398,7 @@ function forwardUpload(req: Request, env: Env, userId: string, path: string, ext
 }
 
 const syncSnapshotPut: Handler = async (req, env) => {
-  const { user, tier } = await requireSync(req, env);
+  const { user, tier } = await requireUpload(req, env);
   return forwardUpload(req, env, user.id, "/snapshot", { "x-klip-tier": JSON.stringify(tier), "x-klip-caller": await callerId(req),
     "x-klip-caller-issued-ms": String(tokenIssue(req).issuedMs),
     "x-klip-caller-unique": tokenIssue(req).unique ? "1" : "0",
@@ -420,7 +433,7 @@ const syncBlobCheck: Handler = async (req, env) => {
 };
 
 const syncBlobPut: Handler = async (req, env, _ctx, [raw]) => {
-  const { user, tier } = await requireSync(req, env);
+  const { user, tier } = await requireUpload(req, env);
   const sha = normalizeBlobSha256(raw);
   if (!sha) return errorJson(400, "invalid blob hash");
   return forwardUpload(req, env, user.id, `/blobs/${sha}`, { "x-klip-tier": JSON.stringify(tier) });
@@ -581,9 +594,9 @@ const adminSetTier: Handler = async (req, env) => {
   const { user, p } = t;
   const tier = normalizeTierName(p.tier);
   if (p.tier !== null && p.tier !== undefined && p.tier !== "" && tier === null) return json({ error: "invalid tier", supportedTiers: SUPPORTED_TIERS }, 400);
-  await db.updateUserTier(env, user.id, tier);
+  const [, policies] = await Promise.all([db.updateUserTier(env, user.id, tier), db.loadTierPolicies(env)]);
   // 一并给出新套餐下的容量字段，后台不用等列表刷新就能显示对的上限和超额状态。
-  return json({ success: true, userId: user.id, email: user.email, tier, ...db.usageFields(tier, user.storage_bytes) });
+  return json({ success: true, userId: user.id, email: user.email, tier, ...db.usageFields(policies, tier, user.storage_bytes) });
 };
 
 const adminResetPassword: Handler = async (req, env) => {
@@ -602,6 +615,36 @@ const adminResetStorage: Handler = async (req, env) => {
   const { user } = t;
   const r = await userStub(env, user.id).resetStorage(user.id);
   return json({ success: true, userId: user.id, email: user.email, removedObjects: r.removedObjects });
+};
+
+// ---- 套餐 ----
+
+const adminTiers: Handler = async (req, env) => {
+  await requireAdmin(req, env);
+  return json({ tiers: await db.listTierSettings(env), limits: TIER_LIMITS });
+};
+
+/** 改一个套餐的容量和保留天数：{ tier, storageLimitBytes, retentionDays }；恢复默认：{ tier, reset: true }。 */
+const adminUpdateTier: Handler = async (req, env) => {
+  await requireAdmin(req, env);
+  const p = await readJson(req);
+  if (!p) return errorJson(400, "invalid request");
+  const key = tierKey(p.tier);
+  if (key === null) return json({ error: "invalid tier", supportedTiers: SUPPORTED_TIERS }, 400);
+  if (p.reset === true) {
+    await db.deleteTierOverride(env, key);
+  } else {
+    const bytes = p.storageLimitBytes;
+    const days = p.retentionDays;
+    if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < TIER_LIMITS.minStorageLimitBytes || bytes > TIER_LIMITS.maxStorageLimitBytes) {
+      return json({ error: "invalid storage limit", limits: TIER_LIMITS }, 400);
+    }
+    if (typeof days !== "number" || !Number.isSafeInteger(days) || days < TIER_LIMITS.minRetentionDays || days > TIER_LIMITS.maxRetentionDays) {
+      return json({ error: "invalid retention days", limits: TIER_LIMITS }, 400);
+    }
+    await db.setTierOverride(env, key, bytes, days);
+  }
+  return json({ success: true, tiers: await db.listTierSettings(env) });
 };
 
 // ---- 路由表 ----
@@ -636,6 +679,8 @@ const ROUTES: Array<[string, RegExp, Handler]> = [
   ["POST", /^\/admin\/user\/reset-password$/, adminResetPassword],
   ["POST", /^\/admin\/user\/reset-storage$/, adminResetStorage],
   ["POST", /^\/admin\/account$/, adminUpdateAccount],
+  ["GET", /^\/admin\/tiers$/, adminTiers],
+  ["POST", /^\/admin\/tiers$/, adminUpdateTier],
 ];
 
 export default {
