@@ -45,6 +45,17 @@ type Plan struct {
 	// ResultPath, when set, is where the helper writes how the update went
 	// (InstallResult).
 	ResultPath string `json:"resultPath,omitempty"`
+	// NewBundle, on macOS, is the new Klip.app, unpacked and checked, that
+	// takes the place of InstallDir, which is then the bundle of the program
+	// (runBundlePlan). Empty: the files of a package are laid over InstallDir.
+	NewBundle string `json:"newBundle,omitempty"`
+	// ManualURL, with NewBundle, is the download of the new version, which a
+	// failure names so that it can be installed by hand.
+	ManualURL string `json:"manualUrl,omitempty"`
+	// StartedFile, with NewBundle, is where the new version says that it has
+	// started (Coordinator.AcknowledgeStart): a launch the system accepted is
+	// not yet a program that runs.
+	StartedFile string `json:"startedFile,omitempty"`
 	// CommitFile, when set, must exist once the program has exited, or the
 	// helper does nothing: the program writes it at the moment it quits for
 	// the update. A quiet install is set up before that moment is final, and
@@ -117,6 +128,18 @@ type Hooks struct {
 	Now func() time.Time
 	// Copy puts a file in place (copyFileRetry); tests make it fail.
 	Copy func(src, dst string) error
+	// OpenApp starts a bundle, Swap exchanges two folders in one step and
+	// CopyTree copies a bundle whole (macOS, runBundlePlan).
+	OpenApp  func(app string) error
+	Swap     func(a, b string) error
+	CopyTree func(src, dst string) error
+	// Rename is os.Rename; tests make it fail as across volumes.
+	Rename func(src, dst string) error
+	// WaitStarted waits for the new version to say it started (path, the
+	// version it must name), and says whether it did; StopApp ends what runs
+	// from a bundle.
+	WaitStarted func(path, version string) bool
+	StopApp     func(app string) error
 }
 
 func (h Hooks) fill() Hooks {
@@ -144,6 +167,24 @@ func (h Hooks) fill() Hooks {
 	}
 	if h.Copy == nil {
 		h.Copy = func(src, dst string) error { return copyFileRetry(src, dst, h.Sleep) }
+	}
+	if h.OpenApp == nil {
+		h.OpenApp = openApp
+	}
+	if h.Swap == nil {
+		h.Swap = swapPaths
+	}
+	if h.CopyTree == nil {
+		h.CopyTree = copyTree
+	}
+	if h.Rename == nil {
+		h.Rename = os.Rename
+	}
+	if h.WaitStarted == nil {
+		h.WaitStarted = func(path, version string) bool { return waitStarted(path, version, startWait, h.Sleep) }
+	}
+	if h.StopApp == nil {
+		h.StopApp = stopApp
 	}
 	return h
 }
@@ -198,7 +239,13 @@ type rollbackItem struct {
 // and starts the old program. It returns the error.
 func RunPlan(p Plan, h Hooks) error {
 	h = h.fill()
-	release, lockErr := holdUpdateExclusion()
+	// The lock of a bundle is the installation's, shared by every account that
+	// may replace it; the lock of a package is the helper's user's.
+	lockDir := ""
+	if p.NewBundle != "" {
+		lockDir = filepath.Dir(p.InstallDir)
+	}
+	release, lockErr := holdUpdateExclusion(lockDir)
 	if lockErr != nil {
 		return lockErr
 	}
@@ -216,7 +263,7 @@ func RunPlan(p Plan, h Hooks) error {
 		err := launch(path)
 		if err != nil {
 			var lockErr error
-			release, lockErr = holdUpdateExclusion()
+			release, lockErr = holdUpdateExclusion(lockDir)
 			if lockErr != nil {
 				return fmt.Errorf("launch: %v; update exclusion: %w", err, lockErr)
 			}
@@ -267,6 +314,14 @@ func RunPlan(p Plan, h Hooks) error {
 			return errNotCommitted
 		}
 		_ = os.Remove(p.CommitFile) // used once
+	}
+
+	if p.NewBundle != "" {
+		// The whole of it under the lock, the cleaning and a swap back too:
+		// no other helper works on the installation meanwhile. Klip does not
+		// wait for the lock to start (UpdateInProgress), so the new version
+		// can be started and heard from with the lock held.
+		return runBundlePlan(p, h, lg, report)
 	}
 
 	if p.Installer != "" {
@@ -757,7 +812,7 @@ func CleanLegacy(installDir, installedManifest string) ([]string, error) {
 // caller must exit with the code.
 func HelperMain(args []string, h Hooks) (handled bool, code int) {
 	if len(args) >= 4 && args[1] == "--recover-update" {
-		release, err := holdUpdateExclusion()
+		release, err := holdUpdateExclusion("")
 		if err != nil {
 			return true, 1
 		}

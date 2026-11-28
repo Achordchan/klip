@@ -26,6 +26,11 @@ func SelectionPath() (string, error) {
 }
 
 func selectionDir() (string, error) {
+	if TestRoot != "" {
+		// The test's Klip reads no choice of the user's: it would lead it to
+		// the user's data.
+		return TestRoot, nil
+	}
 	switch runtime.GOOS {
 	case "windows":
 		base := os.Getenv("LOCALAPPDATA")

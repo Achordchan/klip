@@ -311,8 +311,9 @@ def build_installer(version: str, runtime: str, iscc_arg: str | None, publish_di
     return out
 
 
-# The zips of macOS, by update runtime (update.CurrentRuntime): a Mac is not
-# updated by itself, but its update window offers the zip of its own kind.
+# The zips of macOS, by update runtime (update.CurrentRuntime): from 1.0.13 a
+# Mac downloads the zip of its own kind and swaps the Klip.app in it for its
+# own (update/bundle.go); 1.0.12 and older only offer it as a download.
 MAC_ZIP = re.compile(r"Klip-(?P<v>[0-9.]+)-mac-(?P<arch>arm64|x64)\.zip")
 
 

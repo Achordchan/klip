@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -50,7 +51,14 @@ func startHelperProcess(helperExe, planPath string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func alert(title, msg string) { fmt.Fprintln(os.Stderr, title+": "+msg) }
+// alert tells the user: a message of macOS there, the standard error elsewhere.
+func alert(title, msg string) {
+	if runtime.GOOS == "darwin" {
+		macAlert(title, msg)
+		return
+	}
+	fmt.Fprintln(os.Stderr, title+": "+msg)
+}
 
 // launchInstaller starts the installer: no shell to ask for rights here, so it
 // is started as any program.

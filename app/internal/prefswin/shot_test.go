@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"klip/internal/account"
 	"klip/internal/model"
 )
@@ -32,7 +34,14 @@ func TestShots(t *testing.T) {
 		defer f.Close()
 		png.Encode(f, r.tt.Image())
 	}
+	r.host.shortcut = "Cmd+Ctrl+2"
 	save("general")
+	r.click("⌃⌘2")
+	save("general-recording")
+	r.tt.Key(0, ui.KeyEscape)
+	r.m.v.GlobalShortcut = "Cmd+Shift+V"
+	save("general-custom")
+	r.m.v = r.m.observed
 	r.click("内容")
 	save("content")
 	r.click("货架")

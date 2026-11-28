@@ -9,7 +9,7 @@ import (
 
 // The helper creates this marker before waiting for the old process to exit.
 // Kernel ownership releases it even if the helper crashes.
-func holdUpdateExclusion() (func(), error) {
+func holdUpdateExclusion(string) (func(), error) {
 	name, _ := windows.UTF16PtrFromString("klip_update_in_progress")
 	h, err := windows.CreateMutex(nil, false, name)
 	if err != nil {

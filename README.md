@@ -9,10 +9,10 @@ Klip 是一个剪贴板管理工具：记下你复制过的文字、图片和文
 到 [Releases](https://github.com/Achordchan/klip/releases/latest) 下载：
 
 - **Windows 10 / 11（64 位）**：`Klip-<版本>-setup.exe`，运行即可。
-- **macOS 12 及以上**：Apple 芯片用 `Klip-<版本>-mac-arm64.zip`，Intel 芯片用 `Klip-<版本>-mac-x64.zip`。解压后把 Klip 拖进“应用程序”。Mac 版暂未签名，第一次打开时系统会拦下：到“系统设置 → 隐私与安全性”，点 Klip 旁边的“仍要打开”。Mac 版暂时不能自动更新，有新版本时会提示下载地址。
+- **macOS 12 及以上**：Apple 芯片用 `Klip-<版本>-mac-arm64.zip`，Intel 芯片用 `Klip-<版本>-mac-x64.zip`。解压后把 Klip 拖进“应用程序”。Mac 版暂未签名，第一次打开时系统会拦下：到“系统设置 → 隐私与安全性”，点 Klip 旁边的“仍要打开”。从 1.0.13 起 Mac 版也能自动更新（1.0.12 及更早的需要手动下载一次新版本）。
 
-- 装好后按 `Ctrl + Alt + 2` 呼出面板。
-- **Windows 上的自动更新是无感的**：有新版本时 Klip 在后台下载好，等你离开电脑几分钟、窗口都关着时自动换上并重新启动；装不上会回到原来的版本。
+- 装好后按 `Ctrl + Alt + 2`（macOS 上是 `Command + Control + 2`）呼出面板。
+- **自动更新是无感的**（Windows；macOS 从 1.0.13 起）：有新版本时 Klip 在后台下载好，等你离开电脑几分钟、窗口都关着时自动换上并重新启动；装不上会回到原来的版本。Mac 上 Klip 所在文件夹需要当前用户能写（装在“应用程序”里的管理员账户可以），否则有新版本时会给出下载地址。
 - **从旧版（1.0.10 及更早）升级**：旧版不会自动收到新版本，请下载安装包直接覆盖安装。历史、设置、登录状态、云同步和开机启动都会保留。
 
 ## 功能
@@ -34,6 +34,7 @@ Klip 是一个剪贴板管理工具：记下你复制过的文字、图片和文
 | `tools/release_go.py` | 构建与打包：`Klip.exe`、安装包、更新包、更新清单 |
 | `tools/package_mac.sh` | macOS 的 `Klip.app` 与 zip（Apple 芯片 / Intel） |
 | `tools/e2e_update.py` | Windows 上的端到端测试：覆盖安装旧版、无人值守地自动更新到下一个版本 |
+| `tools/e2e_update_mac.py` | macOS 上的端到端测试：在测试自己的文件夹里装一个隔离的 Klip（另一个 bundle id、数据目录和单实例名），让它无人值守地自动更新到下一个版本；不碰“应用程序”和正在用的 Klip |
 | `.github/workflows/release.yml` | GitHub Actions：Windows 与 macOS 上测试、构建，Windows 上跑端到端测试，推送 tag 时发布 |
 | `docs/release-notes/` | 每个版本的发布说明 |
 | `klip/` | 旧的 C# 客户端（1.0.10 及更早），只作参考 |

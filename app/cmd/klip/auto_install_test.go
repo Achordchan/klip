@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"testing"
 	"time"
 )
@@ -62,5 +63,19 @@ func TestQuietInstallGivesTheSyncRunnerBackWhenItCannotCommit(t *testing.T) {
 	busy := func() autoInstallGate { g := away(); g.panel = true; return g }
 	if decideQuietInstall(busy, no, func() (func(), bool) { reserved = true; return func() {}, true }, func() bool { return true }) || reserved {
 		t.Fatal("the install went on with the panel up")
+	}
+}
+
+// The idle time of this machine is read for real: a number of seconds that
+// grows while nobody types (it is 0 where it cannot be read, never garbage).
+func TestSystemIdleIsSane(t *testing.T) {
+	a := systemIdle()
+	time.Sleep(1200 * time.Millisecond)
+	b := systemIdle()
+	if a < 0 || b < 0 || b > 366*24*time.Hour {
+		t.Fatalf("idle %v then %v", a, b)
+	}
+	if runtime.GOOS == "darwin" && b != 0 && b < a {
+		t.Logf("input in between: %v then %v", a, b)
 	}
 }

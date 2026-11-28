@@ -387,28 +387,31 @@ func (m *Model) dialogView(c *ui.Context, p Palette) {
 	})
 }
 
-// dialogBox is the box of the dialog d.
+// dialogBox is the box of the dialog d, in the style of the other windows:
+// the radius of a card, a field and buttons as everywhere else.
 func (m *Model) dialogBox(c *ui.Context, p Palette, d *dialog) {
-	ui.Column(c).Width(328).Padding(16).Gap(0).Background(p.Panel).Border(1, p.Border).Radius(14).Children(func() {
-		ui.Text(c, d.title).FontSize(15).FontWeight(600).TextColor(p.Text)
+	ui.Column(c).Width(328).Padding(16).Gap(0).Background(p.Panel).Border(1, p.Border).Radius(CardRadius).Children(func() {
+		ui.Text(c, d.title).FontSize(FontTitle).FontWeight(600).TextColor(p.Text)
 		switch d.kind {
 		case "note":
-			ui.Text(c, d.hint).FontSize(12).TextColor(p.Muted2).Margin(6, 0, 0)
-			ui.Column(c).FillWidth().Margin(10, 0, 0).Padding(10).Background(p.Control).Border(1, p.Border).Radius(12).Children(func() {
+			ui.Text(c, d.hint).FontSize(FontCaption).TextColor(p.Muted).Margin(6, 0, 0)
+			ui.Column(c).FillWidth().Margin(10, 0, 0).Padding(8, 10).Background(p.Control).Border(1, p.Border).Radius(6).Children(func() {
 				if d.focus {
 					d.focus = false
 					m.noteHand.Focus()
 				}
-				ui.TextAreaBase(c, &d.text).Bind(&m.noteHand).FillWidth().MinHeight(80).FontSize(13).TextColor(p.Text).Label("备注")
+				ui.TextAreaBase(c, &d.text).Bind(&m.noteHand).FillWidth().MinHeight(80).FontSize(FontBody).TextColor(p.Text).Label("备注")
 			})
 		default:
-			ui.Column(c).FillWidth().Margin(10, 0, 0).Padding(12).Background(p.Control).Border(1, p.Border).Radius(12).Children(func() {
-				ui.Text(c, d.hint).FontSize(12).TextColor(p.Muted).Wrap()
-			})
+			ui.Text(c, d.hint).FontSize(FontBody).TextColor(p.Muted).Wrap().FillWidth().Margin(8, 0, 0)
 		}
-		ui.Row(c).FillWidth().Margin(12, 0, 0).Gap(10).Justify(ui.End).Children(func() {
-			cancel := dialogButton(c, p, "取消", p.Control, p.Text, true)
-			ok := dialogButton(c, p, d.ok, map[bool]ui.Color{true: p.Red, false: p.Blue}[d.danger], ui.RGB(255, 255, 255), false)
+		ui.Row(c).FillWidth().Margin(14, 0, 0).Gap(8).Justify(ui.End).Children(func() {
+			cancel := Button(c, p, "取消", 5, 11, FontBody).Label("取消").Clicked()
+			okButton := PrimaryButton
+			if d.danger {
+				okButton = DangerButton
+			}
+			ok := okButton(c, p, d.ok).Clicked()
 			if cancel {
 				m.dlg = nil
 				m.input.Focus()
@@ -419,27 +422,6 @@ func (m *Model) dialogBox(c *ui.Context, p Palette, d *dialog) {
 			}
 		})
 	})
-}
-
-func dialogButton(c *ui.Context, p Palette, label string, bg, fg ui.Color, outlined bool) bool {
-	b := ui.ButtonBase(c)
-	face := bg
-	if outlined {
-		switch {
-		case b.Pressed():
-			face = p.Pressed
-		case b.Hovered():
-			face = p.Hover
-		}
-	} else if b.Hovered() {
-		face = bg.Mix(ui.RGB(0, 0, 0), 0.08)
-	}
-	b.MinWidth(80).Padding(8, 14).Radius(10).Background(face).Center().Label(label)
-	if outlined {
-		b.Border(1, p.Border)
-	}
-	b.Children(func() { ui.Text(c, label).FontSize(13).TextColor(fg).SingleLine() })
-	return b.Clicked()
 }
 
 // finish carries out what the box was asked for.

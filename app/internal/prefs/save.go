@@ -82,6 +82,9 @@ func (c *Controller) Save(base, draft View) error {
 		if draft.ShelfModifier != base.ShelfModifier {
 			s.ShelfTriggerModifier = draft.ShelfModifier.Value
 		}
+		if draft.GlobalShortcut != base.GlobalShortcut {
+			s.SetGlobalShortcut(draft.GlobalShortcut)
+		}
 	}
 	// The limits are checked against each other only when this save changes
 	// one of them: a pair made inconsistent elsewhere does not block saving
@@ -99,9 +102,23 @@ func (c *Controller) Save(base, draft View) error {
 		return err
 	}
 
+	// The new shortcut is registered before anything is written, and the old
+	// one is let go only once the settings hold the new: a combination taken
+	// by another program fails the save with nothing changed, and a failed
+	// save leaves the old shortcut working.
+	commitKey, abortKey := func() {}, func() {}
+	if draft.GlobalShortcut != base.GlobalShortcut && c.SwitchShortcut != nil {
+		commit, abort, err := c.SwitchShortcut(draft.GlobalShortcut)
+		if err != nil {
+			return err
+		}
+		commitKey, abortKey = commit, abort
+	}
+
 	oldAuto := c.Autostart.IsEnabled()
 	if draft.StartWithWindows != base.StartWithWindows {
 		if err = c.Autostart.SetEnabled(draft.StartWithWindows); err != nil {
+			abortKey()
 			return err
 		}
 	}
@@ -125,6 +142,7 @@ func (c *Controller) Save(base, draft View) error {
 		if draft.StartWithWindows != base.StartWithWindows {
 			_ = c.Autostart.SetEnabled(oldAuto)
 		}
+		abortKey()
 		return invalid
 	}
 	if err != nil {
@@ -135,11 +153,16 @@ func (c *Controller) Save(base, draft View) error {
 			if draft.StoreImagesAsWebP != base.StoreImagesAsWebP && s.StoreImagesAsWebP() == after.StoreImagesAsWebP() {
 				s.SetStoreImagesAsWebP(before.StoreImagesAsWebP())
 			}
+			if draft.GlobalShortcut != base.GlobalShortcut && s.GlobalShortcut() == after.GlobalShortcut() {
+				s.SetGlobalShortcut(before.GlobalShortcut())
+			}
 		})
 		if draft.StartWithWindows != base.StartWithWindows {
 			_ = c.Autostart.SetEnabled(oldAuto)
 		}
+		abortKey()
 		return err
 	}
+	commitKey()
 	return nil
 }

@@ -10,12 +10,22 @@ import (
 // The update installed while the user is away (update.Coordinator.Prepare
 // and InstallPrepared): every autoInstallEvery the program looks whether
 // it is a harmless moment, and if so lets the update quit it.
-const (
-	autoInstallEvery = 30 * time.Second
-	// autoInstallIdle is how long the user must have touched neither mouse nor
-	// keyboard: someone who is working is never interrupted.
-	autoInstallIdle = 3 * time.Minute
-)
+const autoInstallEvery = 30 * time.Second
+
+// autoInstallIdle is how long the user must have touched neither mouse nor
+// keyboard: someone who is working is never interrupted.
+var autoInstallIdle = 3 * time.Minute
+
+// testInstallIdle, set at build time by the end-to-end test of updates
+// (-X main.testInstallIdle=0s), replaces autoInstallIdle: the test runs on a
+// machine somebody may be using. Empty in every release.
+var testInstallIdle string
+
+func init() {
+	if d, err := time.ParseDuration(testInstallIdle); err == nil && d >= 0 {
+		autoInstallIdle = d
+	}
+}
 
 // autoInstallGate is what decides whether now is such a moment.
 type autoInstallGate struct {
