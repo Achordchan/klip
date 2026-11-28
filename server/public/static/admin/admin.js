@@ -4,55 +4,91 @@ const STORAGE = {
   theme: "maccy_admin_theme"
 };
 
-const VIEW_META = {
-  users: {
-    title: "重点账号队列",
-    subtitle: "不是把全部用户堆上来，而是把最需要干预的对象顶到前排。",
-    columns: ["用户", "套餐", "存储", "到期", "状态"]
-  },
-  subscriptions: {
-    title: "订阅清单",
-    subtitle: "从到期时间和套餐覆盖率看谁真正有同步权限。",
-    columns: ["用户", "套餐", "存储", "到期", "状态"]
-  },
-  cards: {
-    title: "卡密库存",
-    subtitle: "当前后台已生成的兑换码、有效天数和使用状态。",
-    columns: ["卡密", "天数", "使用者", "创建时间", "状态"]
-  }
-};
-
-let currentView = "users";
-let cache = {
+const state = {
+  view: "users",
   users: [],
-  subscriptions: [],
   cards: [],
-  auth: null
+  auth: null,
+  loaded: { users: false, cards: false },
+  filter: "all",
+  search: "",
+  selectedId: null,
+  cardFilter: "all",
+  newCodes: []
 };
 
-function $(id) {
-  return document.getElementById(id);
-}
+const $ = (id) => document.getElementById(id);
 
-function toast(message) {
+// ---- 工具 ----
+
+function toast(message, kind = "ok") {
   const el = $("toast");
   el.textContent = message;
+  el.classList.toggle("error", kind === "error");
   el.classList.add("show");
-  clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.remove("show"), kind === "error" ? 4200 : 2600);
 }
 
-function setTheme(theme) {
-  const next = theme === "light" ? "light" : "dark";
-  document.body.setAttribute("data-theme", next);
-  localStorage.setItem(STORAGE.theme, next);
-  $("themeToggle").textContent = next === "dark" ? "切换浅色" : "切换深色";
-  $("loginThemeToggle").textContent = next === "dark" ? "切换浅色" : "切换深色";
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("\"", "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
-function toggleTheme() {
-  setTheme(document.body.getAttribute("data-theme") === "dark" ? "light" : "dark");
+function formatBytes(bytes) {
+  const value = Number(bytes || 0);
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let size = value;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  const text = size >= 10 || index === 0 ? size.toFixed(0) : size.toFixed(1).replace(/\.0$/, "");
+  return `${text} ${units[index]}`;
 }
+
+function formatDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function formatDateTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${formatDate(value)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function daysUntil(value) {
+  if (!value) return null;
+  const time = new Date(value).getTime();
+  if (!Number.isFinite(time)) return null;
+  return Math.ceil((time - Date.now()) / 86400000);
+}
+
+async function withBusy(button, task) {
+  if (!button || button.classList.contains("is-busy")) return;
+  button.classList.add("is-busy");
+  button.disabled = true;
+  try {
+    return await task();
+  } finally {
+    button.classList.remove("is-busy");
+    button.disabled = false;
+  }
+}
+
+// ---- 接口 ----
 
 function getToken() {
   return (localStorage.getItem(STORAGE.token) || "").trim();
@@ -60,9 +96,7 @@ function getToken() {
 
 function setToken(token, email) {
   localStorage.setItem(STORAGE.token, token);
-  if (email) {
-    localStorage.setItem(STORAGE.email, email);
-  }
+  if (email) localStorage.setItem(STORAGE.email, email);
 }
 
 function clearToken() {
@@ -78,511 +112,478 @@ async function readJson(response) {
   }
 }
 
-async function api(path, options = {}) {
-  const headers = new Headers(options.headers || {});
+class Unauthorized extends Error {}
+
+const API_ERRORS = {
+  "user not found": "找不到这个用户",
+  "password must be at least 8 characters": "密码至少需要 8 位",
+  "invalid tier": "套餐不对",
+  "current password is incorrect": "当前密码不对",
+  "invalid login": "账号不能为空，不能有空格，最长 100 个字符",
+  "admin account changed, please sign in again": "账号刚被别处改过，请重新登录"
+};
+
+async function api(path, body) {
+  const headers = new Headers();
   const token = getToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  if (!headers.has("Content-Type") && options.body && typeof options.body === "string") {
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const options = { headers };
+  if (body !== undefined) {
+    options.method = "POST";
+    options.body = JSON.stringify(body);
     headers.set("Content-Type", "application/json");
   }
-
-  const response = await fetch(path, { ...options, headers });
+  const response = await fetch(path, options);
   if (response.status === 401) {
     clearToken();
-    showLogin("登录已失效，请重新登录。");
-    throw new Error("Unauthorized");
+    showLogin("登录已失效，请重新登录");
+    throw new Unauthorized();
   }
-  return response;
-}
-
-function showLogin(message = "等待登录") {
-  $("loginOverlay").classList.add("visible");
-  $("loginHint").textContent = message;
-  $("loginExpiry").textContent = "";
-  $("adminMeta").textContent = "尚未登录";
-}
-
-function hideLogin() {
-  $("loginOverlay").classList.remove("visible");
-}
-
-function formatBytes(bytes) {
-  const value = Number(bytes || 0);
-  if (!Number.isFinite(value) || value <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let size = value;
-  let index = 0;
-  while (size >= 1024 && index < units.length - 1) {
-    size /= 1024;
-    index += 1;
+  const data = await readJson(response);
+  if (!response.ok) {
+    const message = response.status === 404 ? "找不到这个用户" : (API_ERRORS[data.error] || data.error || `请求失败（${response.status}）`);
+    throw new Error(message);
   }
-  return `${size >= 10 || index === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[index]}`;
+  return data;
 }
 
-function formatTime(value) {
-  if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleString("zh-CN", { hour12: false });
+function handleError(error) {
+  if (error instanceof Unauthorized) return;
+  toast(error instanceof Error ? error.message : String(error || "请求失败"), "error");
 }
 
-function isFuture(value) {
-  if (!value) return false;
-  const time = new Date(value).getTime();
-  return Number.isFinite(time) && time > Date.now();
+// ---- 数据 ----
+
+async function loadAuth() {
+  state.auth = await api("/admin/auth/me");
+  renderAdmin();
 }
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll("\"", "&quot;")
-    .replaceAll("'", "&#39;");
+async function loadUsers() {
+  const data = await api("/admin/users/list");
+  state.users = Array.isArray(data.users) ? data.users : [];
+  state.loaded.users = true;
+  renderUsers();
 }
 
-function sortUsersByPriority(users) {
-  return [...users].sort((a, b) => {
-    const aTier = a.tier ? 0 : 1;
-    const bTier = b.tier ? 0 : 1;
-    if (aTier !== bTier) return aTier - bTier;
-    const aOver = a.over_limit ? 0 : 1;
-    const bOver = b.over_limit ? 0 : 1;
-    if (aOver !== bOver) return aOver - bOver;
-    return Number(b.storage_bytes || 0) - Number(a.storage_bytes || 0);
-  });
+async function loadCards() {
+  const data = await api("/admin/cards/list");
+  state.cards = Array.isArray(data.cards) ? data.cards : [];
+  state.loaded.cards = true;
+  renderCards();
 }
 
-function getUsageTone(item) {
-  if (item.over_limit) {
-    return { text: "已超限", cls: "warn" };
-  }
-  const used = Number(item.storage_bytes || 0);
-  const limit = Number(item.storage_limit_bytes || 0);
-  if (limit > 0 && used / limit >= 0.85) {
-    return { text: "接近上限", cls: "warn" };
-  }
-  return { text: "正常", cls: "ok" };
+async function loadAll() {
+  await Promise.all([loadAuth(), loadUsers(), loadCards()]);
 }
 
-function getUserStatus(user) {
-  if (!user.tier) return { text: "未分配套餐，无法同步", cls: "warn" };
-  if (user.over_limit) return { text: "已超套餐上限，需要清理备份", cls: "warn" };
-  if (!isFuture(user.expires_at)) return { text: "订阅失效，自动同步已停用", cls: "warn" };
-  return { text: "稳定，可继续自动同步", cls: "ok" };
+/** 改完之后在后台对一次服务端的数据，不挡住界面。 */
+function syncInBackground(loader) {
+  loader().catch(handleError);
 }
 
-function renderTableHead(view) {
-  $("tableHead").innerHTML = VIEW_META[view].columns.map(text => `<div>${text}</div>`).join("");
-  $("tableTitle").textContent = VIEW_META[view].title;
-  $("tableSubtitle").textContent = VIEW_META[view].subtitle;
+// ---- 用户 ----
+
+function usageRatio(user) {
+  const limit = Number(user.storage_limit_bytes || 0);
+  if (limit <= 0) return 0;
+  return Number(user.storage_bytes || 0) / limit;
 }
 
-function renderRows(view) {
-  const body = $("tableBody");
-  if (view === "users") {
-    const items = sortUsersByPriority(cache.users).slice(0, 8);
-    if (!items.length) {
-      body.innerHTML = `<div class="table-row"><div class="table-cell muted">暂无用户数据</div></div>`;
-      return;
-    }
-    body.innerHTML = items.map(user => {
-      const usage = `${formatBytes(user.storage_bytes)} / ${user.storage_limit_bytes ? formatBytes(user.storage_limit_bytes) : "-"}`;
-      const status = getUserStatus(user);
-      return `
-        <div class="table-row">
-          <div class="table-cell strong" data-label="用户">${escapeHtml(user.email || "-")}</div>
-          <div class="table-cell mono strong" data-label="套餐">${escapeHtml(user.tier || "-")}</div>
-          <div class="table-cell" data-label="存储">${usage}</div>
-          <div class="table-cell" data-label="到期">${formatTime(user.expires_at)}</div>
-          <div class="table-cell ${status.cls}" data-label="状态">${status.text}</div>
-        </div>`;
-    }).join("");
+function userStatus(user) {
+  if (!user.tier) return { text: "未分配套餐", cls: "warn", attention: true };
+  const left = daysUntil(user.expires_at);
+  if (left === null) return { text: "未开通", cls: "warn", attention: true };
+  if (left <= 0) return { text: "已过期", cls: "danger", attention: true };
+  if (user.over_limit) return { text: "已超额", cls: "danger", attention: true };
+  if (usageRatio(user) >= 0.85) return { text: "接近上限", cls: "warn", attention: true };
+  if (left <= 7) return { text: "即将到期", cls: "warn", attention: true };
+  return { text: "正常", cls: "ok", attention: false };
+}
+
+function usageBarClass(ratio) {
+  if (ratio >= 1) return "usage-bar full";
+  if (ratio >= 0.85) return "usage-bar high";
+  return "usage-bar";
+}
+
+function usageText(user) {
+  const used = formatBytes(user.storage_bytes);
+  return user.storage_limit_bytes ? `${used} / ${formatBytes(user.storage_limit_bytes)}` : used;
+}
+
+function expiryCell(user) {
+  if (!user.expires_at) return `<span class="cell-faint">—</span>`;
+  const left = daysUntil(user.expires_at);
+  // 只在快到期或已过期时多写一行，平时只有日期。
+  const sub = left <= 0 ? `过期 ${Math.abs(left)} 天` : left <= 30 ? `剩 ${left} 天` : "";
+  return `<span class="cell-muted">${formatDate(user.expires_at)}${sub ? `<span class="cell-sub">${sub}</span>` : ""}</span>`;
+}
+
+function statusCell(status) {
+  return status.attention ? `<span class="chip ${status.cls}">${status.text}</span>` : `<span class="status-plain">${status.text}</span>`;
+}
+
+function filteredUsers() {
+  const query = state.search.trim().toLowerCase();
+  return state.users
+    .filter((user) => !query || String(user.email || "").toLowerCase().includes(query))
+    .filter((user) => {
+      if (state.filter === "attention") return userStatus(user).attention;
+      if (state.filter === "active") return !userStatus(user).attention;
+      return true;
+    })
+    .sort((a, b) => {
+      const aa = userStatus(a).attention ? 0 : 1;
+      const bb = userStatus(b).attention ? 0 : 1;
+      if (aa !== bb) return aa - bb;
+      return Number(b.storage_bytes || 0) - Number(a.storage_bytes || 0);
+    });
+}
+
+function skeletonRows(count) {
+  return Array.from({ length: count }, (_, i) => `<div class="skeleton-row"><i style="width:${40 + ((i * 17) % 40)}%"></i></div>`).join("");
+}
+
+function emptyState(text) {
+  return `<div class="empty"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>${escapeHtml(text)}</div>`;
+}
+
+function renderUsers() {
+  const all = state.users;
+  const attention = all.filter((user) => userStatus(user).attention).length;
+  $("countAll").textContent = all.length;
+  $("countActive").textContent = all.length - attention;
+  $("countAttention").textContent = attention;
+  $("countAttention").classList.toggle("has", attention > 0);
+  $("navUsersCount").textContent = all.length || "";
+  $("storageTotal").textContent = formatBytes(all.reduce((sum, user) => sum + Number(user.storage_bytes || 0), 0));
+
+  const rows = $("userRows");
+  if (!state.loaded.users) {
+    rows.innerHTML = skeletonRows(6);
     return;
   }
-
-  if (view === "subscriptions") {
-    const items = [...cache.subscriptions].sort((a, b) => {
-      const aTime = new Date(a.expires_at || 0).getTime();
-      const bTime = new Date(b.expires_at || 0).getTime();
-      return aTime - bTime;
-    }).slice(0, 8);
-    if (!items.length) {
-      body.innerHTML = `<div class="table-row"><div class="table-cell muted">暂无订阅数据</div></div>`;
-      return;
-    }
-    body.innerHTML = items.map(item => {
-      const usageTone = getUsageTone(item);
-      const usage = `${formatBytes(item.storage_bytes)} / ${item.storage_limit_bytes ? formatBytes(item.storage_limit_bytes) : "-"}`;
-      const status = isFuture(item.expires_at) ? "可同步" : "已过期";
-      const statusClass = isFuture(item.expires_at) ? "ok" : "warn";
-      return `
-        <div class="table-row">
-          <div class="table-cell strong" data-label="用户">${escapeHtml(item.email || item.user_id || "-")}</div>
-          <div class="table-cell mono strong" data-label="套餐">${escapeHtml(item.tier || "-")}</div>
-          <div class="table-cell ${usageTone.cls}" data-label="存储">${usage}</div>
-          <div class="table-cell" data-label="到期">${formatTime(item.expires_at)}</div>
-          <div class="table-cell ${statusClass}" data-label="状态">${status}</div>
-        </div>`;
-    }).join("");
-    return;
-  }
-
-  const items = [...cache.cards].slice(0, 8);
+  const items = filteredUsers();
   if (!items.length) {
-    body.innerHTML = `<div class="table-row"><div class="table-cell muted">暂无卡密库存</div></div>`;
-    return;
-  }
-  body.innerHTML = items.map(card => `
-    <div class="table-row">
-      <div class="table-cell mono strong" data-label="卡密">${escapeHtml(card.code || "-")}</div>
-      <div class="table-cell mono" data-label="天数">${escapeHtml(String(card.duration_days ?? "-"))}</div>
-      <div class="table-cell" data-label="使用者">${escapeHtml(card.used_by || "-")}</div>
-      <div class="table-cell" data-label="创建时间">${formatTime(card.created_at)}</div>
-      <div class="table-cell ${card.used_by ? "muted" : "ok"}" data-label="状态">${card.used_by ? "已使用" : "未使用"}</div>
-    </div>
-  `).join("");
-}
-
-function renderView(view) {
-  currentView = view;
-  document.querySelectorAll("[data-view-button]").forEach(button => {
-    button.classList.toggle("active", button.dataset.viewButton === view);
-  });
-  document.querySelectorAll(".nav-item").forEach(button => {
-    button.classList.toggle("active", button.dataset.view === view);
-  });
-  renderSidePanel(view);
-  renderTableHead(view);
-  renderRows(view);
-}
-
-function renderSidePanel(view) {
-  const show = (id, visible) => {
-    const el = $(id);
-    if (el) {
-      el.classList.toggle("hidden-panel", !visible);
-    }
-  };
-
-  show("overviewPanel", view === "users");
-  show("cardsPanel", view === "cards");
-  show("subscriptionPanel", view === "subscriptions");
-  show("passwordPanel", view === "subscriptions");
-  show("storagePanel", view === "subscriptions");
-
-  const title = $("quickActionsCard").querySelector("h3");
-  const desc = $("quickActionsCard").querySelector("p");
-  if (view === "users") {
-    title.textContent = "高频操作";
-    desc.textContent = "把最常用的后台动作放到一列，避免在多个页面和接口之间来回跳转。";
-  } else if (view === "cards") {
-    title.textContent = "卡密操作";
-    desc.textContent = "这一屏只处理卡密生成和库存动作，避免和用户管理混在一起。";
+    rows.innerHTML = emptyState(state.search ? "没有匹配的用户" : state.filter === "attention" ? "没有需要处理的用户" : "还没有用户");
   } else {
-    title.textContent = "用户与套餐";
-    desc.textContent = "这一屏集中处理续期、套餐变更、密码重置和清空云端数据，不把复杂操作堆在首页。";
+    rows.innerHTML = items.map((user) => {
+      const status = userStatus(user);
+      const ratio = usageRatio(user);
+      return `
+        <div class="row${user.id === state.selectedId ? " selected" : ""}" role="row" data-id="${escapeHtml(user.id)}" tabindex="0">
+          <span class="cell-email" title="${escapeHtml(user.email)}">${escapeHtml(user.email || "—")}</span>
+          <span class="tier${user.tier ? "" : " none"}">${escapeHtml(user.tier || "—")}</span>
+          <span class="usage">
+            <span class="${usageBarClass(ratio)}"><i style="width:${Math.min(100, ratio * 100).toFixed(1)}%"></i></span>
+            <span>${usageText(user)}</span>
+          </span>
+          ${expiryCell(user)}
+          <span>${statusCell(status)}</span>
+        </div>`;
+    }).join("");
   }
+  renderPanel();
 }
 
-function renderMetrics() {
-  const users = cache.users || [];
-  const subscriptions = cache.subscriptions || [];
-  const tiered = users.filter(item => item.tier).length;
-  const storageTotal = users.reduce((sum, item) => sum + Number(item.storage_bytes || 0), 0);
-  const activeSubs = subscriptions.filter(item => isFuture(item.expires_at)).length;
-  const riskyUsers = users.filter(item => item.over_limit || !item.tier || !isFuture(item.expires_at));
-
-  $("metricUsers").textContent = String(users.length);
-  $("metricUsersTag").textContent = users.length ? `已连接 ${users.length}` : "暂无数据";
-  $("metricUsersTag").className = `metric-tag ${users.length ? "success" : "warning"}`;
-
-  $("metricTiered").textContent = String(tiered);
-  $("metricTieredTag").textContent = tiered ? `${tiered} 个已分配` : "等待分配";
-  $("metricTieredTag").className = `metric-tag ${tiered ? "success" : "warning"}`;
-
-  $("metricStorage").textContent = formatBytes(storageTotal);
-  $("metricStorageTag").textContent = riskyUsers.some(item => item.over_limit) ? "存在超限" : "正常";
-  $("metricStorageTag").className = `metric-tag ${riskyUsers.some(item => item.over_limit) ? "warning" : "success"}`;
-
-  $("metricSubs").textContent = String(activeSubs);
-  $("metricSubsTag").textContent = `${activeSubs} 个有效`;
-  $("metricSubsTag").className = `metric-tag ${activeSubs ? "success" : "warning"}`;
-
-  const riskyCount = riskyUsers.length;
-  $("statusPillText").textContent = riskyCount ? "需要人工关注" : "实时健康中";
-  $("statusBannerText").textContent = riskyCount
-    ? `当前共有 ${riskyCount} 个账号需要处理，优先关注套餐缺失、订阅过期或容量超限对象。`
-    : "近 24 小时上传成功率稳定，当前没有超限用户，备份裁剪策略处于正常工作状态。";
+function selectedUser() {
+  return state.users.find((user) => user.id === state.selectedId) || null;
 }
 
-function renderRisks() {
-  const root = $("riskList");
-  const users = sortUsersByPriority(cache.users).filter(item => item.over_limit || !item.tier || !isFuture(item.expires_at)).slice(0, 4);
-  if (!users.length) {
-    root.innerHTML = `
-      <div class="risk-item">
-        <strong>当前无高风险账号</strong>
-        <p>所有已展示用户都处于可同步状态，可以继续做回归测试或批量发卡。</p>
-      </div>`;
+function selectUser(id) {
+  state.selectedId = state.selectedId === id ? null : id;
+  $("resetPassword").value = "";
+  renderUsers();
+}
+
+function renderPanel() {
+  const user = selectedUser();
+  $("userPanel").hidden = !user;
+  document.querySelector(".workspace").classList.toggle("with-panel", Boolean(user));
+  if (!user) return;
+
+  const status = userStatus(user);
+  const ratio = usageRatio(user);
+  $("panelEmail").textContent = user.email;
+  $("panelStatus").className = `chip ${status.cls}`;
+  $("panelStatus").textContent = status.text;
+  const bar = $("panelUsageBar");
+  bar.parentElement.className = `${usageBarClass(ratio)} large`;
+  bar.style.width = `${Math.min(100, ratio * 100).toFixed(1)}%`;
+  $("panelUsage").textContent = usageText(user);
+  $("panelExpiry").textContent = user.expires_at ? `${formatDate(user.expires_at)} 到期` : "未开通";
+  syncRenewLabel();
+  document.querySelectorAll("#tierPicker button").forEach((button) => {
+    button.classList.toggle("active", (button.dataset.tier || null) === (user.tier || null));
+  });
+}
+
+/** 续期从到期日和今天里较晚的那天算起（和服务端一致），按钮直接写出续期后的日期。 */
+function renewTarget(user, days) {
+  const base = Math.max(Date.now(), new Date(user.expires_at || 0).getTime() || 0);
+  return new Date(base + days * 86400000).toISOString();
+}
+
+function syncRenewLabel() {
+  const user = selectedUser();
+  const days = Math.round(Number($("renewDays").value));
+  const button = $("renewButton");
+  if (!user || !(days >= 1 && days <= 3650)) {
+    button.textContent = "续期";
     return;
   }
-  root.innerHTML = users.map(user => {
-    let title = "需要处理";
-    let detail = "请打开用户详情确认当前同步状态。";
-    if (!user.tier) {
-      title = "缺少套餐分配";
-      detail = `${user.email} 目前没有套餐，客户端登录后也无法同步。`;
-    } else if (!isFuture(user.expires_at)) {
-      title = "订阅已过期";
-      detail = `${user.email} 当前订阅已失效，需要续期后才能恢复云同步。`;
-    } else if (user.over_limit) {
-      title = "容量已经超限";
-      detail = `${user.email} 当前使用 ${formatBytes(user.storage_bytes)}，建议先清理旧备份。`;
-    }
+  button.textContent = `续期到 ${formatDate(renewTarget(user, days))}`;
+}
+
+function patchUser(id, patch) {
+  state.users = state.users.map((user) => (user.id === id ? { ...user, ...patch } : user));
+  renderUsers();
+}
+
+async function setTier(button) {
+  const user = selectedUser();
+  const tier = button.dataset.tier || null;
+  if (!user || (user.tier || null) === tier) return;
+  await withBusy(button, async () => {
+    await api("/admin/user/tier", { emailOrUserId: user.id, tier });
+    patchUser(user.id, { tier });
+    toast(tier ? `已改为 ${tier}` : "已取消套餐");
+    syncInBackground(loadUsers);
+  });
+}
+
+async function renew() {
+  const user = selectedUser();
+  const days = Math.round(Number($("renewDays").value));
+  if (!user) return;
+  if (!Number.isFinite(days) || days < 1 || days > 3650) {
+    toast("续期天数要在 1 到 3650 之间", "error");
+    return;
+  }
+  await withBusy($("renewButton"), async () => {
+    const data = await api("/admin/user/upgrade", { emailOrUserId: user.id, durationDays: days });
+    patchUser(user.id, { expires_at: data.expiresAt || user.expires_at });
+    toast(`已续期 ${days} 天，${formatDate(data.expiresAt)} 到期`);
+    syncInBackground(loadUsers);
+  });
+}
+
+async function resetPassword() {
+  const user = selectedUser();
+  const newPassword = $("resetPassword").value;
+  if (!user) return;
+  if (newPassword.length < 8) {
+    toast("新密码至少需要 8 位", "error");
+    $("resetPassword").focus();
+    return;
+  }
+  await withBusy($("resetPasswordButton"), async () => {
+    await api("/admin/user/reset-password", { emailOrUserId: user.id, newPassword });
+    $("resetPassword").value = "";
+    toast("密码已重置，这个用户的设备需要重新登录");
+  });
+}
+
+async function resetStorage() {
+  const user = selectedUser();
+  if (!user) return;
+  const typed = window.prompt(`清空 ${user.email} 的全部云端快照、备份和图片，不能恢复。\n\n输入这个邮箱确认：`);
+  if (typed === null) return;
+  if (typed.trim().toLowerCase() !== String(user.email).toLowerCase()) {
+    toast("邮箱不一致，没有清空", "error");
+    return;
+  }
+  await withBusy($("resetStorageButton"), async () => {
+    const data = await api("/admin/user/reset-storage", { emailOrUserId: user.id });
+    patchUser(user.id, { storage_bytes: 0, over_limit: false });
+    toast(`已清空，删除 ${data.removedObjects ?? 0} 个文件`);
+    syncInBackground(loadUsers);
+  });
+}
+
+// ---- 卡密 ----
+
+function filteredCards() {
+  return state.cards.filter((card) => {
+    if (state.cardFilter === "unused") return !card.used_by;
+    if (state.cardFilter === "used") return Boolean(card.used_by);
+    return true;
+  });
+}
+
+const COPY_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>`;
+
+function renderCards() {
+  const unused = state.cards.filter((card) => !card.used_by).length;
+  $("cardCountAll").textContent = state.cards.length;
+  $("cardCountUnused").textContent = unused;
+  $("cardCountUsed").textContent = state.cards.length - unused;
+  $("navCardsCount").textContent = unused || "";
+  $("copyNewButton").hidden = state.newCodes.length === 0;
+  $("copyNewButton").textContent = `复制新生成的 ${state.newCodes.length} 张`;
+
+  const rows = $("cardRows");
+  if (!state.loaded.cards) {
+    rows.innerHTML = skeletonRows(5);
+    return;
+  }
+  const items = filteredCards();
+  if (!items.length) {
+    rows.innerHTML = emptyState(state.cardFilter === "all" ? "还没有卡密" : "没有符合的卡密");
+    return;
+  }
+  rows.innerHTML = items.map((card) => {
+    const fresh = state.newCodes.includes(card.code);
     return `
-      <div class="risk-item">
-        <strong>${escapeHtml(title)}</strong>
-        <p>${escapeHtml(detail)}</p>
+      <div class="row${fresh ? " fresh" : ""}${card.used_by ? " used" : ""}" role="row">
+        <span class="code-cell">
+          <span class="mono">${escapeHtml(card.code)}</span>
+          <button class="copy-btn" type="button" data-code="${escapeHtml(card.code)}" title="复制" aria-label="复制 ${escapeHtml(card.code)}">${COPY_ICON}</button>
+        </span>
+        <span class="cell-muted">${escapeHtml(String(card.duration_days ?? "—"))}</span>
+        <span class="status-plain">${card.used_by ? "已使用" : "未使用"}</span>
+        <span class="cell-muted cell-email" title="${escapeHtml(card.used_by || "")}">${escapeHtml(card.used_by || "—")}</span>
+        <span class="cell-muted">${escapeHtml(formatDateTime(card.created_at))}</span>
       </div>`;
   }).join("");
 }
 
-async function loadAuthState() {
-  const response = await api("/admin/auth/me");
-  const data = await readJson(response);
-  cache.auth = data;
-  $("adminName").textContent = data.email || localStorage.getItem(STORAGE.email) || "Baymax Ops";
-  $("adminMeta").textContent = data.usingPreset
-    ? "预设账号，请尽快修改"
-    : data.authType === "legacy-key"
-      ? "旧密钥兼容模式"
-      : (data.accessTokenExpiresAt ? `有效至 ${formatTime(data.accessTokenExpiresAt)}` : "已登录");
-  hideLogin();
+async function generateCards(event) {
+  event.preventDefault();
+  const count = Math.round(Number($("cardCount").value));
+  const durationDays = Math.round(Number($("cardDays").value));
+  if (!(count >= 1 && count <= 100)) {
+    toast("一次可以生成 1 到 100 张", "error");
+    return;
+  }
+  if (!(durationDays >= 1 && durationDays <= 3650)) {
+    toast("有效天数要在 1 到 3650 之间", "error");
+    return;
+  }
+  await withBusy($("generateButton"), async () => {
+    const data = await api("/admin/card/generate", { count, durationDays });
+    const codes = Array.isArray(data.codes) ? data.codes : [];
+    const now = new Date().toISOString();
+    state.newCodes = codes;
+    state.cards = [...codes.map((code) => ({ code, duration_days: durationDays, created_at: now, used_by: null })), ...state.cards];
+    state.cardFilter = "all";
+    syncSegmented("[data-card-filter]", "cardFilter", "all");
+    renderCards();
+    toast(`已生成 ${codes.length} 张`);
+    syncInBackground(loadCards);
+  });
 }
 
-async function loadDashboard() {
-  const [usersRes, subscriptionsRes, cardsRes] = await Promise.all([
-    api("/admin/users/list"),
-    api("/admin/subscriptions/list"),
-    api("/admin/cards/list")
-  ]);
-
-  const usersData = await readJson(usersRes);
-  const subscriptionsData = await readJson(subscriptionsRes);
-  const cardsData = await readJson(cardsRes);
-
-  cache.users = Array.isArray(usersData.users) ? usersData.users : [];
-  cache.subscriptions = Array.isArray(subscriptionsData.subscriptions) ? subscriptionsData.subscriptions : [];
-  cache.cards = Array.isArray(cardsData.cards) ? cardsData.cards : [];
-
-  renderMetrics();
-  renderView(currentView);
-  renderRisks();
+async function copyText(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  if (button) {
+    button.classList.add("done");
+    setTimeout(() => button.classList.remove("done"), 1200);
+  }
 }
 
-async function refreshAll() {
-  await loadAuthState();
-  await loadDashboard();
+// ---- 视图 ----
+
+function syncSegmented(selector, key, value) {
+  document.querySelectorAll(selector).forEach((button) => {
+    button.classList.toggle("active", button.dataset[key] === value);
+  });
+}
+
+function setView(view) {
+  const next = view === "cards" ? "cards" : "users";
+  // 离开卡密页之后，“新生成”的高亮就不再需要了。
+  if (state.view === "cards" && next !== "cards" && state.newCodes.length) {
+    state.newCodes = [];
+    renderCards();
+  }
+  state.view = next;
+  $("usersView").hidden = state.view !== "users";
+  $("cardsView").hidden = state.view !== "cards";
+  document.querySelectorAll(".nav-item").forEach((button) => {
+    button.classList.toggle("active", button.dataset.view === state.view);
+  });
+  const url = new URL(location.href);
+  if (state.view === "users") url.searchParams.delete("view");
+  else url.searchParams.set("view", state.view);
+  history.replaceState(null, "", url);
+}
+
+function renderAdmin() {
+  const auth = state.auth || {};
+  $("adminName").textContent = auth.email || localStorage.getItem(STORAGE.email) || "admin";
+  $("presetBadge").hidden = !auth.usingPreset;
+  $("accountLink").hidden = Boolean(auth.usingPreset);
+}
+
+function setTheme(theme) {
+  const next = theme === "light" ? "light" : "dark";
+  document.body.setAttribute("data-theme", next);
+  localStorage.setItem(STORAGE.theme, next);
+  $("themeToggle").title = next === "dark" ? "切换到浅色" : "切换到深色";
+}
+
+// ---- 登录与账号 ----
+
+function showLogin(message = "") {
+  $("loginOverlay").classList.add("visible");
+  $("loginHint").textContent = message;
+  setTimeout(() => $($("adminEmail").value ? "adminPassword" : "adminEmail").focus(), 50);
 }
 
 async function login(event) {
   event.preventDefault();
   const email = $("adminEmail").value.trim();
   const password = $("adminPassword").value;
-  $("loginHint").textContent = "正在登录…";
-
-  const response = await fetch("/admin/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password })
-  });
-  const data = await readJson(response);
-  if (!response.ok) {
-    $("loginHint").textContent = data.error || "登录失败";
-    throw new Error(data.error || "登录失败");
-  }
-
-  setToken(data.accessToken, data.email || email);
-  $("loginExpiry").textContent = data.accessTokenExpiresAt ? `Token 至 ${formatTime(data.accessTokenExpiresAt)}` : "";
-  $("loginHint").textContent = "登录成功，正在载入后台…";
-  await refreshAll();
-  toast("后台登录成功");
-  if (data.usingPreset) {
-    openAccountDialog(true);
-  }
-}
-
-function requireTarget() {
-  const value = $("upgradeTarget").value.trim();
-  if (!value) {
-    toast("请先输入用户邮箱或用户 ID");
-    return null;
-  }
-  return value;
-}
-
-async function generateCards() {
-  const count = Number($("cardCount").value || 1);
-  const durationDays = Number($("cardDays").value || 30);
-  const response = await api("/admin/card/generate", {
-    method: "POST",
-    body: JSON.stringify({ count, durationDays })
-  });
-  const data = await readJson(response);
-  if (!response.ok) {
-    throw new Error(data.error || "生成卡密失败");
-  }
-  $("cardResult").innerHTML = (data.codes || []).map(code => `<div class="mono strong">${escapeHtml(code)}</div>`).join("");
-  await refreshAll();
-  renderView("cards");
-  toast("卡密生成成功");
-}
-
-async function assignProTierQuickly() {
-  const users = cache.users || [];
-  const target = users.find(item => !item.tier) || users[0];
-  if (!target) {
-    toast("当前没有可分配套餐的用户");
+  if (!email || !password) {
+    $("loginHint").textContent = "请输入账号和密码";
     return;
   }
-  const response = await api("/admin/user/tier", {
-    method: "POST",
-    body: JSON.stringify({ emailOrUserId: target.email || target.id, tier: "Pro" })
-  });
-  const data = await readJson(response);
-  if (!response.ok) {
-    throw new Error(data.error || "快速分配失败");
-  }
-  await refreshAll();
-  toast(`已为 ${target.email || target.id} 分配 Pro 套餐`);
-}
-
-async function upgradeUser() {
-  const emailOrUserId = requireTarget();
-  if (!emailOrUserId) return;
-  const durationDays = Number($("upgradeDays").value || 0);
-  const tier = $("upgradeTier").value || null;
-  const response = await api("/admin/user/upgrade", {
-    method: "POST",
-    body: JSON.stringify({ emailOrUserId, durationDays, tier })
-  });
-  const data = await readJson(response);
-  if (!response.ok) {
-    throw new Error(data.error || "升级失败");
-  }
-  await refreshAll();
-  renderView("users");
-  toast("用户订阅和套餐已更新");
-}
-
-async function setTierOnly() {
-  const emailOrUserId = requireTarget();
-  if (!emailOrUserId) return;
-  const tier = $("upgradeTier").value || null;
-  if (!tier) {
-    toast("请先选择套餐档位");
-    return;
-  }
-  const response = await api("/admin/user/tier", {
-    method: "POST",
-    body: JSON.stringify({ emailOrUserId, tier })
-  });
-  const data = await readJson(response);
-  if (!response.ok) {
-    throw new Error(data.error || "设置套餐失败");
-  }
-  await refreshAll();
-  toast("套餐设置成功");
-}
-
-async function clearTier() {
-  const emailOrUserId = requireTarget();
-  if (!emailOrUserId) return;
-  const response = await api("/admin/user/tier", {
-    method: "POST",
-    body: JSON.stringify({ emailOrUserId, tier: null })
-  });
-  const data = await readJson(response);
-  if (!response.ok) {
-    throw new Error(data.error || "清除套餐失败");
-  }
-  await refreshAll();
-  toast("套餐已清除");
-}
-
-async function resetPassword() {
-  const emailOrUserId = requireTarget();
-  if (!emailOrUserId) return;
-  const newPassword = $("resetPassword").value;
-  if (!newPassword || newPassword.length < 8) {
-    toast("新密码至少需要 8 位");
-    return;
-  }
-  const response = await api("/admin/user/reset-password", {
-    method: "POST",
-    body: JSON.stringify({ emailOrUserId, newPassword })
-  });
-  const data = await readJson(response);
-  if (!response.ok) {
-    throw new Error(data.error || "重置密码失败");
-  }
-  toast("用户密码已重置，旧 refresh token 已失效");
-}
-
-async function resetStorage() {
-  const emailOrUserId = requireTarget();
-  if (!emailOrUserId) return;
-  const typed = window.prompt(`将清空 ${emailOrUserId} 在云端的全部快照、备份和图片文件，不能恢复。\n\n确认的话，请再输入一遍这个用户的邮箱或 ID：`);
-  if (typed === null) return;
-  if (typed.trim() !== emailOrUserId) {
-    toast("输入的和上面填的不一致，没有清空");
-    return;
-  }
-  const button = $("resetStorageButton");
-  button.disabled = true;
-  button.textContent = "正在清空…";
-  try {
-    const response = await api("/admin/user/reset-storage", {
+  $("loginHint").textContent = "";
+  await withBusy($("loginButton"), async () => {
+    const response = await fetch("/admin/auth/login", {
       method: "POST",
-      body: JSON.stringify({ emailOrUserId })
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password })
     });
     const data = await readJson(response);
     if (!response.ok) {
-      throw new Error(response.status === 404 ? "找不到这个用户" : (data.error || "清空失败"));
+      $("loginHint").textContent = response.status === 401 ? "账号或密码不对" : (data.error || "登录失败");
+      return;
     }
-    await refreshAll();
-    toast(`已清空 ${data.email || emailOrUserId} 的云端数据，删除 ${data.removedObjects ?? 0} 个文件`);
-  } finally {
-    button.disabled = false;
-    button.textContent = "清空云端数据";
-  }
+    setToken(data.accessToken, data.email || email);
+    $("adminPassword").value = "";
+    $("loginOverlay").classList.remove("visible");
+    state.auth = { email: data.email || email, usingPreset: Boolean(data.usingPreset) };
+    renderAdmin();
+    if (data.usingPreset) openAccountDialog();
+    loadAll().catch(handleError);
+  });
 }
 
-function openAccountDialog(fromPreset = false) {
+function openAccountDialog() {
   $("accountForm").reset();
-  $("accountNewLogin").value = (cache.auth && cache.auth.email) || localStorage.getItem(STORAGE.email) || "";
-  $("accountIntro").textContent = fromPreset
-    ? "你正在用预设的账号和密码登录，请现在改成只有你知道的账号和密码。改完之后预设密码就不能再登录了。"
-    : "改完之后，所有已登录的后台都要用新账号重新登录，这个页面会自动换成新登录状态。";
-  $("accountHint").textContent = "账号不区分大小写";
+  $("accountHint").textContent = "";
+  $("accountNewLogin").value = (state.auth && state.auth.email) || localStorage.getItem(STORAGE.email) || "";
+  $("accountPresetBadge").hidden = !(state.auth && state.auth.usingPreset);
   $("accountOverlay").classList.add("visible");
-  $("accountCurrentPassword").focus();
+  setTimeout(() => $("accountCurrentPassword").focus(), 50);
 }
 
 function closeAccountDialog() {
   $("accountOverlay").classList.remove("visible");
   $("accountForm").reset();
 }
-
-const ACCOUNT_ERRORS = {
-  "current password is incorrect": "当前密码不对",
-  "invalid login": "账号不能为空，也不能有空格，最长 100 个字符",
-  "password must be at least 8 characters": "新密码至少需要 8 位",
-  "admin account changed, please sign in again": "账号刚被别处改过，请重新登录后再改"
-};
 
 async function updateAccount(event) {
   event.preventDefault();
@@ -591,168 +592,143 @@ async function updateAccount(event) {
   const newPassword = $("accountNewPassword").value;
   const confirmPassword = $("accountConfirmPassword").value;
   const hint = $("accountHint");
-  if (!currentPassword) {
-    hint.textContent = "请输入当前密码";
-    return;
-  }
-  if (!newLogin || /\s/.test(newLogin)) {
-    hint.textContent = "新账号不能为空，也不能有空格";
-    return;
-  }
-  if (newPassword.length < 8) {
-    hint.textContent = "新密码至少需要 8 位";
-    return;
-  }
-  if (newPassword !== confirmPassword) {
-    hint.textContent = "两次输入的新密码不一致";
-    return;
-  }
+  if (!currentPassword) return void (hint.textContent = "请输入当前密码");
+  if (!newLogin || /\s/.test(newLogin)) return void (hint.textContent = "新账号不能为空，也不能有空格");
+  if (newPassword.length < 8) return void (hint.textContent = "新密码至少需要 8 位");
+  if (newPassword !== confirmPassword) return void (hint.textContent = "两次输入的新密码不一致");
+  hint.textContent = "";
 
-  const button = $("accountSaveButton");
-  button.disabled = true;
-  hint.textContent = "正在保存…";
-  try {
-    const response = await api("/admin/account", {
-      method: "POST",
-      body: JSON.stringify({ currentPassword, newLogin, newPassword })
-    });
-    const data = await readJson(response);
-    if (!response.ok) {
-      hint.textContent = ACCOUNT_ERRORS[data.error] || data.error || "保存失败";
-      return;
+  await withBusy($("accountSaveButton"), async () => {
+    try {
+      const data = await api("/admin/account", { currentPassword, newLogin, newPassword });
+      setToken(data.accessToken, data.email || newLogin);
+      state.auth = { ...(state.auth || {}), email: data.email || newLogin, usingPreset: false };
+      renderAdmin();
+      closeAccountDialog();
+      toast("账号和密码已更新");
+    } catch (error) {
+      if (error instanceof Unauthorized) return;
+      hint.textContent = error.message;
     }
-    setToken(data.accessToken, data.email || newLogin);
-    closeAccountDialog();
-    await refreshAll();
-    toast("账号和密码已更新");
-  } finally {
-    button.disabled = false;
-  }
+  });
 }
 
-function handleError(error) {
-  const message = error instanceof Error ? error.message : String(error || "请求失败");
-  if (message !== "Unauthorized") {
-    toast(message);
-  }
+// ---- 事件 ----
+
+function on(id, type, handler) {
+  $(id).addEventListener(type, (event) => {
+    Promise.resolve(handler(event)).catch(handleError);
+  });
 }
 
 function bindEvents() {
-  $("themeToggle").addEventListener("click", toggleTheme);
-  $("loginThemeToggle").addEventListener("click", toggleTheme);
-  $("refreshButton").addEventListener("click", async () => {
-    try {
-      await refreshAll();
-      toast("数据已刷新");
-    } catch (error) {
-      handleError(error);
-    }
+  document.querySelectorAll(".nav-item").forEach((button) => {
+    button.addEventListener("click", () => setView(button.dataset.view));
   });
-  $("generateTopButton").addEventListener("click", async () => {
-    try {
-      await generateCards();
-    } catch (error) {
-      handleError(error);
-    }
-  });
-  $("logoutButton").addEventListener("click", () => {
+
+  on("themeToggle", "click", () => setTheme(document.body.getAttribute("data-theme") === "dark" ? "light" : "dark"));
+  on("logoutButton", "click", () => {
     clearToken();
-    showLogin("已退出登录");
-    toast("已退出后台");
+    state.auth = null;
+    state.selectedId = null;
+    renderUsers();
+    showLogin();
   });
-  $("loginForm").addEventListener("submit", async (event) => {
+  on("accountButton", "click", openAccountDialog);
+  on("accountCancelButton", "click", closeAccountDialog);
+  on("accountForm", "submit", updateAccount);
+  on("loginForm", "submit", login);
+
+  on("refreshButton", "click", async () => {
+    const button = $("refreshButton");
+    if (button.classList.contains("spinning")) return;
+    button.classList.add("spinning");
     try {
-      await login(event);
-    } catch (error) {
-      handleError(error);
+      await Promise.all([loadUsers(), loadCards()]);
+    } finally {
+      button.classList.remove("spinning");
     }
   });
-  $("generateButton").addEventListener("click", async () => {
-    try {
-      await generateCards();
-    } catch (error) {
-      handleError(error);
+
+  $("userSearch").addEventListener("input", (event) => {
+    state.search = event.target.value;
+    renderUsers();
+  });
+
+  document.querySelectorAll("[data-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.filter = button.dataset.filter;
+      syncSegmented("[data-filter]", "filter", state.filter);
+      renderUsers();
+    });
+  });
+
+  $("userRows").addEventListener("click", (event) => {
+    const row = event.target.closest(".row[data-id]");
+    if (row) selectUser(row.dataset.id);
+  });
+  $("userRows").addEventListener("keydown", (event) => {
+    const row = event.target.closest(".row[data-id]");
+    if (row && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      selectUser(row.dataset.id);
     }
   });
-  $("generateButtonAlt").addEventListener("click", async () => {
-    try {
-      await generateCards();
-    } catch (error) {
-      handleError(error);
-    }
+
+  on("panelClose", "click", () => selectUser(state.selectedId));
+  $("tierPicker").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-tier]");
+    if (button) setTier(button).catch(handleError);
   });
-  $("setProButton").addEventListener("click", async () => {
-    try {
-      await assignProTierQuickly();
-    } catch (error) {
-      handleError(error);
-    }
+  $("renewDays").addEventListener("input", syncRenewLabel);
+  $("renewDays").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") renew().catch(handleError);
   });
-  $("upgradeButton").addEventListener("click", async () => {
-    try {
-      await upgradeUser();
-    } catch (error) {
-      handleError(error);
-    }
+  on("renewButton", "click", renew);
+  on("resetPasswordButton", "click", resetPassword);
+  $("resetPassword").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") resetPassword().catch(handleError);
   });
-  $("setTierButton").addEventListener("click", async () => {
-    try {
-      await setTierOnly();
-    } catch (error) {
-      handleError(error);
-    }
+  on("resetStorageButton", "click", resetStorage);
+
+  on("cardForm", "submit", generateCards);
+  document.querySelectorAll("[data-card-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.cardFilter = button.dataset.cardFilter;
+      syncSegmented("[data-card-filter]", "cardFilter", state.cardFilter);
+      renderCards();
+    });
   });
-  $("clearTierButton").addEventListener("click", async () => {
-    try {
-      await clearTier();
-    } catch (error) {
-      handleError(error);
-    }
+  $("cardRows").addEventListener("click", (event) => {
+    const button = event.target.closest(".copy-btn");
+    if (button) copyText(button.dataset.code, button).then(() => toast("已复制"));
   });
-  $("resetPasswordButton").addEventListener("click", async () => {
-    try {
-      await resetPassword();
-    } catch (error) {
-      handleError(error);
-    }
+  on("copyNewButton", "click", async () => {
+    await copyText(state.newCodes.join("\n"));
+    toast(`已复制 ${state.newCodes.length} 张`);
   });
-  $("resetStorageButton").addEventListener("click", async () => {
-    try {
-      await resetStorage();
-    } catch (error) {
-      handleError(error);
-    }
-  });
-  $("accountButton").addEventListener("click", () => openAccountDialog(false));
-  $("accountCancelButton").addEventListener("click", closeAccountDialog);
-  $("accountForm").addEventListener("submit", async (event) => {
-    try {
-      await updateAccount(event);
-    } catch (error) {
-      handleError(error);
-    }
-  });
-  document.querySelectorAll("[data-view-button], .nav-item").forEach(button => {
-    button.addEventListener("click", () => renderView(button.dataset.viewButton || button.dataset.view));
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if ($("accountOverlay").classList.contains("visible")) closeAccountDialog();
+    else if (state.selectedId) selectUser(state.selectedId);
   });
 }
 
-async function bootstrap() {
+function bootstrap() {
   setTheme(localStorage.getItem(STORAGE.theme) || "dark");
   bindEvents();
-  renderView("users");
-  renderRisks();
+  setView(new URLSearchParams(location.search).get("view"));
+  renderUsers();
+  renderCards();
 
   if (!getToken()) {
-    showLogin("请输入管理员账号密码");
+    showLogin();
     return;
   }
-
-  try {
-    await refreshAll();
-  } catch (error) {
-    handleError(error);
-  }
+  $("loginOverlay").classList.remove("visible");
+  renderAdmin();
+  loadAll().catch(handleError);
 }
 
 bootstrap();
