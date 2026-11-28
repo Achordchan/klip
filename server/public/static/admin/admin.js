@@ -177,7 +177,11 @@ function handleError(error) {
 // ---- 数据 ----
 
 async function loadAuth() {
-  state.auth = await api("/admin/auth/me");
+  const token = getToken();
+  const auth = await api("/admin/auth/me");
+  // 请求期间改过账号密码（令牌换了），这份旧身份就不要了。
+  if (getToken() !== token) return;
+  state.auth = auth;
   renderAdmin();
 }
 
@@ -512,7 +516,8 @@ async function generateCards(event) {
     const codes = Array.isArray(data.codes) ? data.codes : [];
     const now = new Date().toISOString();
     markMutated("cards");
-    state.newCodes = codes;
+    // 在这一页连着生成几批，都留着高亮、一起复制；离开这一页才清掉。
+    state.newCodes = [...codes, ...state.newCodes];
     state.cards = [...codes.map((code) => ({ code, duration_days: durationDays, created_at: now, used_by: null })), ...state.cards];
     state.cardFilter = "all";
     syncSegmented("[data-card-filter]", "cardFilter", "all");
