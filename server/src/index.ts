@@ -582,7 +582,8 @@ const adminSetTier: Handler = async (req, env) => {
   const tier = normalizeTierName(p.tier);
   if (p.tier !== null && p.tier !== undefined && p.tier !== "" && tier === null) return json({ error: "invalid tier", supportedTiers: SUPPORTED_TIERS }, 400);
   await db.updateUserTier(env, user.id, tier);
-  return json({ success: true, userId: user.id, email: user.email, tier });
+  // 一并给出新套餐下的容量字段，后台不用等列表刷新就能显示对的上限和超额状态。
+  return json({ success: true, userId: user.id, email: user.email, tier, ...db.usageFields(tier, user.storage_bytes) });
 };
 
 const adminResetPassword: Handler = async (req, env) => {

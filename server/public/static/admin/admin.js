@@ -227,6 +227,12 @@ function userStatus(user) {
   return { text: "正常", cls: "ok", attention: false };
 }
 
+/** 订阅有效：有套餐且没过期。和“需处理”可以同时成立（比如快到期、快满了）。 */
+function userValid(user) {
+  const left = daysUntil(user.expires_at);
+  return Boolean(user.tier) && left !== null && left > 0;
+}
+
 function usageBarClass(ratio) {
   if (ratio >= 1) return "usage-bar full";
   if (ratio >= 0.85) return "usage-bar high";
@@ -256,7 +262,7 @@ function filteredUsers() {
     .filter((user) => !query || String(user.email || "").toLowerCase().includes(query))
     .filter((user) => {
       if (state.filter === "attention") return userStatus(user).attention;
-      if (state.filter === "active") return !userStatus(user).attention;
+      if (state.filter === "active") return userValid(user);
       return true;
     })
     .sort((a, b) => {
@@ -279,7 +285,7 @@ function renderUsers() {
   const all = state.users;
   const attention = all.filter((user) => userStatus(user).attention).length;
   $("countAll").textContent = all.length;
-  $("countActive").textContent = all.length - attention;
+  $("countActive").textContent = all.filter(userValid).length;
   $("countAttention").textContent = attention;
   $("countAttention").classList.toggle("has", attention > 0);
   $("navUsersCount").textContent = all.length || "";
@@ -378,8 +384,12 @@ async function setTier(button) {
   picker.querySelectorAll("button").forEach((b) => { b.disabled = true; });
   try {
     await withBusy(button, async () => {
-      await api("/admin/user/tier", { emailOrUserId: user.id, tier });
-      patchUser(user.id, { tier });
+      const data = await api("/admin/user/tier", { emailOrUserId: user.id, tier });
+      const patch = { tier };
+      for (const key of ["storage_bytes", "storage_limit_bytes", "retention_days", "over_limit"]) {
+        if (key in data) patch[key] = data[key];
+      }
+      patchUser(user.id, patch);
       toast(tier ? `已改为 ${tier}` : "已取消套餐");
       syncInBackground(loadUsers);
     });
