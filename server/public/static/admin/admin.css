@@ -495,6 +495,7 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .tier-users { display: flex; align-items: center; gap: 8px; }
 .tier-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .tiers-table .input-suffix { justify-self: start; }
+#tierRows.pending .btn:disabled:not(.is-busy) { opacity: .5; cursor: progress; }
 
 .capacity-field { display: flex; gap: 6px; }
 .capacity-field input { width: 110px; }

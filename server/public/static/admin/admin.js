@@ -10,6 +10,7 @@ const state = {
   cards: [],
   tiers: [],
   tierLimits: null,
+  tierPending: false,
   auth: null,
   loaded: { users: false, cards: false, tiers: false },
   filter: "all",
@@ -658,7 +659,7 @@ function tierRowHtml(tier) {
         <span>天</span>
       </span>
       <span class="tier-actions">
-        ${tier.overridden ? `<button class="btn small" type="button" data-action="reset">恢复默认</button>` : ""}
+        ${tier.overridden ? `<button class="btn small" type="button" data-action="reset"${state.tierPending ? " disabled" : ""}>恢复默认</button>` : ""}
         <button class="btn-accent small" type="button" data-action="save" disabled>保存</button>
       </span>
     </div>`;
@@ -668,9 +669,54 @@ function tierRowHtml(tier) {
 function syncTierRow(row) {
   const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
   if (!tier) return;
-  const draft = tierDraft(row, tier);
   const save = row.querySelector("[data-action=save]");
-  if (!save.classList.contains("is-busy")) save.disabled = draft.bytes === tier.storageLimitBytes && draft.days === tier.retentionDays;
+  if (!save.classList.contains("is-busy")) save.disabled = state.tierPending || !isTierRowDirty(row);
+}
+
+function isTierRowDirty(row) {
+  const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
+  if (!tier) return false;
+  const draft = tierDraft(row, tier);
+  return draft.bytes !== tier.storageLimitBytes || draft.days !== tier.retentionDays;
+}
+
+/** 保存或恢复默认进行中，整页的保存和恢复默认都点不了；结束后按各行的输入重新算。 */
+function lockTierButtons(locked) {
+  $("tierRows").classList.toggle("pending", locked);
+  document.querySelectorAll("#tierRows .row[data-tier]").forEach((row) => {
+    row.querySelectorAll("[data-action=reset]").forEach((b) => {
+      if (!b.classList.contains("is-busy")) b.disabled = locked;
+    });
+    syncTierRow(row);
+  });
+}
+
+/**
+ * 一次只改一个套餐，所以每个响应里的套餐列表都是最新的，不会有后到的旧响应盖掉更新的设置。
+ * 响应回来后：这一行和没有未保存改动的行按服务端的值重画；有未保存改动的行留着输入，只重算保存按钮。
+ */
+async function mutateTier(row, button, body, message) {
+  if (state.tierPending) return;
+  state.tierPending = true;
+  lockTierButtons(true);
+  try {
+    await withBusy(button, async () => {
+      const data = await api("/admin/tiers", body);
+      const rows = [...document.querySelectorAll("#tierRows .row[data-tier]")];
+      const keep = new Set(rows.filter((r) => r !== row && isTierRowDirty(r)).map((r) => r.dataset.tier));
+      markMutated("tiers");
+      setTiers(data.tiers);
+      applyTierToUsers(state.tiers);
+      rows.forEach((r) => {
+        if (!keep.has(r.dataset.tier)) rerenderTierRow(r, r.dataset.tier);
+      });
+      toast(message);
+      syncInBackground(loadUsers);
+    });
+  } finally {
+    state.tierPending = false;
+    lockTierButtons(false);
+  }
 }
 
 /** 保存或恢复默认之后，用户列表里这个套餐的上限和超额马上跟着变，再在后台对一次服务端。 */
@@ -699,7 +745,7 @@ function confirmTierChange(tier, bytes, days) {
 
 async function saveTier(row, button) {
   const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
-  if (!tier) return;
+  if (!tier || state.tierPending) return;
   const limits = state.tierLimits || { minStorageLimitBytes: MB, maxStorageLimitBytes: 1024 * GB, minRetentionDays: 1, maxRetentionDays: 3650 };
   const { bytes, days } = tierDraft(row, tier);
   if (!(Number.isFinite(bytes) && bytes >= limits.minStorageLimitBytes && bytes <= limits.maxStorageLimitBytes)) {
@@ -713,30 +759,14 @@ async function saveTier(row, button) {
     return;
   }
   if (!confirmTierChange(tier, bytes, days)) return;
-  await withBusy(button, async () => {
-    const data = await api("/admin/tiers", { tier: tier.tier, storageLimitBytes: bytes, retentionDays: days });
-    markMutated("tiers");
-    setTiers(data.tiers);
-    applyTierToUsers(state.tiers);
-    rerenderTierRow(row, tier.tier);
-    toast(`${tier.tier} 已改为 ${formatCapacity(bytes)} · ${days} 天`);
-    syncInBackground(loadUsers);
-  });
+  await mutateTier(row, button, { tier: tier.tier, storageLimitBytes: bytes, retentionDays: days }, `${tier.tier} 已改为 ${formatCapacity(bytes)} · ${days} 天`);
 }
 
 async function resetTier(row, button) {
   const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
-  if (!tier) return;
+  if (!tier || state.tierPending) return;
   if (!confirmTierChange(tier, tier.defaultStorageLimitBytes, tier.defaultRetentionDays)) return;
-  await withBusy(button, async () => {
-    const data = await api("/admin/tiers", { tier: tier.tier, reset: true });
-    markMutated("tiers");
-    setTiers(data.tiers);
-    applyTierToUsers(state.tiers);
-    rerenderTierRow(row, tier.tier);
-    toast(`${tier.tier} 已恢复默认`);
-    syncInBackground(loadUsers);
-  });
+  await mutateTier(row, button, { tier: tier.tier, reset: true }, `${tier.tier} 已恢复默认`);
 }
 
 // ---- 视图 ----
