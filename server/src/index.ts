@@ -190,16 +190,28 @@ function tokenIssue(request: Request): { issuedMs: number; unique: boolean } {
   }
 }
 
-/** 订阅有效且分配了档位才能同步。 */
+/** 订阅有效且分配了档位才能同步。只读的同步接口用不到容量，不读套餐设置。 */
 async function requireSync(request: Request, env: Env) {
   const user = await requireUser(request, env);
+  checkSyncAllowed(user, await db.getSubscription(env, user.id));
+  return { user };
+}
+
+/** 上传用：另外带上这个用户套餐现在的容量和保留天数（和订阅一起读），随上传交给 DO。 */
+async function requireUpload(request: Request, env: Env) {
+  const user = await requireUser(request, env);
   const [expiresAt, policies] = await Promise.all([db.getSubscription(env, user.id), db.loadTierPolicies(env)]);
-  if (!db.isActive(expiresAt)) {
-    throw new HttpFailure(json({ code: "subscription_expired", error: "subscription expired" }, 403));
-  }
+  checkSyncAllowed(user, expiresAt);
   const tier = getTierPolicy(policies, user.tier);
   if (!tier) throw new HttpFailure(json({ code: "tier_not_assigned", error: "tier not assigned" }, 403));
   return { user, tier };
+}
+
+function checkSyncAllowed(user: db.UserRow, expiresAt: string | null): void {
+  if (!db.isActive(expiresAt)) {
+    throw new HttpFailure(json({ code: "subscription_expired", error: "subscription expired" }, 403));
+  }
+  if (normalizeTierName(user.tier) === null) throw new HttpFailure(json({ code: "tier_not_assigned", error: "tier not assigned" }, 403));
 }
 
 // ---- 首页与健康检查 ----
@@ -386,7 +398,7 @@ function forwardUpload(req: Request, env: Env, userId: string, path: string, ext
 }
 
 const syncSnapshotPut: Handler = async (req, env) => {
-  const { user, tier } = await requireSync(req, env);
+  const { user, tier } = await requireUpload(req, env);
   return forwardUpload(req, env, user.id, "/snapshot", { "x-klip-tier": JSON.stringify(tier), "x-klip-caller": await callerId(req),
     "x-klip-caller-issued-ms": String(tokenIssue(req).issuedMs),
     "x-klip-caller-unique": tokenIssue(req).unique ? "1" : "0",
@@ -421,7 +433,7 @@ const syncBlobCheck: Handler = async (req, env) => {
 };
 
 const syncBlobPut: Handler = async (req, env, _ctx, [raw]) => {
-  const { user, tier } = await requireSync(req, env);
+  const { user, tier } = await requireUpload(req, env);
   const sha = normalizeBlobSha256(raw);
   if (!sha) return errorJson(400, "invalid blob hash");
   return forwardUpload(req, env, user.id, `/blobs/${sha}`, { "x-klip-tier": JSON.stringify(tier) });

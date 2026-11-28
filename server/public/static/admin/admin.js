@@ -596,11 +596,14 @@ function tierUsers(tier) {
   return state.users.filter((user) => user.tier === tier);
 }
 
-function tierDraft(row) {
+function tierDraft(row, tier) {
   const amount = Number(row.querySelector("[data-field=amount]").value);
   const unit = row.querySelector(".unit-toggle .active")?.dataset.unit || "MB";
   const days = Number(row.querySelector("[data-field=days]").value);
-  return { bytes: Math.round(amount * UNITS[unit]), days };
+  // 容量没动就用原来的字节数：输入框里显示的是取整后的数，不能拿它写回去。
+  const shown = splitBytes(tier.storageLimitBytes);
+  const bytes = amount === shown.amount && unit === shown.unit ? tier.storageLimitBytes : Math.round(amount * UNITS[unit]);
+  return { bytes, days };
 }
 
 function renderTiers() {
@@ -663,7 +666,7 @@ function tierRowHtml(tier) {
 function syncTierRow(row) {
   const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
   if (!tier) return;
-  const draft = tierDraft(row);
+  const draft = tierDraft(row, tier);
   const save = row.querySelector("[data-action=save]");
   if (!save.classList.contains("is-busy")) save.disabled = draft.bytes === tier.storageLimitBytes && draft.days === tier.retentionDays;
 }
@@ -695,7 +698,7 @@ async function saveTier(row, button) {
   const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
   if (!tier) return;
   const limits = state.tierLimits || { minStorageLimitBytes: MB, maxStorageLimitBytes: 1024 * GB, minRetentionDays: 1, maxRetentionDays: 3650 };
-  const { bytes, days } = tierDraft(row);
+  const { bytes, days } = tierDraft(row, tier);
   if (!(Number.isFinite(bytes) && bytes >= limits.minStorageLimitBytes && bytes <= limits.maxStorageLimitBytes)) {
     toast(API_ERRORS["invalid storage limit"], "error");
     row.querySelector("[data-field=amount]").focus();
