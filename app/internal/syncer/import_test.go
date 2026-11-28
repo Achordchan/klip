@@ -172,3 +172,63 @@ func TestImportFromTheOldServer(t *testing.T) {
 		t.Fatalf("the next version %q is not after %q", r.Version, version)
 	}
 }
+
+// The blobs of a move are imported before the snapshot that needs them, and
+// a move may stop for a while (days, for many blobs) before it goes on. Blob
+// collection must not take them in the meantime, nor after the snapshot is
+// imported: the server collects nothing while the user has no current
+// snapshot, nor while a snapshot of unknown references (an imported one) is
+// kept. With the grace period at zero, collection runs on every commit.
+func TestImportedBlobsAreKept(t *testing.T) {
+	srv := nastest.Start(t, nastest.FastBlobGC())
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c := syncclient.New(srv.URL)
+
+	const userID = "3f2b0c1e-0000-4000-8000-000000000002"
+	past := "2026-01-02T03:04:05.123456+00:00"
+	future := time.Now().Add(20 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	srv.Admin("/admin/import/accounts", map[string]any{
+		"users":         []map[string]any{{"id": userID, "email": "kept@example.com", "password_hash": aspNetHash(t, "password1"), "tier": "Mini", "created_at": past, "updated_at": past}},
+		"subscriptions": []map[string]any{{"user_id": userID, "expires_at": future, "created_at": past, "updated_at": past}},
+	})
+	tok, err := c.Login(ctx, "kept@example.com", "password1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := "/admin/import/users/" + url.PathEscape(userID)
+	put := func(content string) string {
+		b := []byte(content)
+		if code, m := importPut(t, srv, who+"/blobs/"+hexSHA(b), b, nil); code != 200 {
+			t.Fatalf("blob: %d %v", code, m)
+		}
+		return hexSHA(b)
+	}
+	have := func(when string, hashes ...string) {
+		t.Helper()
+		for _, h := range hashes {
+			path := filepath.Join(t.TempDir(), h)
+			if err := c.DownloadBlob(ctx, tok.AccessToken, h, path); err != nil {
+				t.Fatalf("%s: blob %s: %v", when, h[:8], err)
+			}
+		}
+	}
+
+	// The move stops after the first blob and goes on later: more commits
+	// (each one would collect) pass before the snapshot.
+	first := put("the first picture of the move")
+	time.Sleep(1500 * time.Millisecond)
+	second := put("the second picture of the move")
+	time.Sleep(1500 * time.Millisecond)
+	have("before the snapshot", first, second)
+
+	snap := []byte("SQLite format 3\x00 a snapshot that needs both")
+	headers := map[string]string{"x-klip-import-version": "1780000000001", "x-klip-import-updated-at": "2026-11-20T08:00:00.000Z", "x-klip-import-sha256": hexSHA(snap)}
+	if code, m := importPut(t, srv, who+"/snapshot", snap, headers); code != 200 {
+		t.Fatalf("snapshot: %d %v", code, m)
+	}
+	third := put("a picture after the snapshot")
+	time.Sleep(1500 * time.Millisecond)
+	put("and one more commit")
+	have("after the snapshot", first, second, third)
+}

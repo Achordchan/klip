@@ -1280,15 +1280,20 @@ export class UserStore extends DurableObject<Env> {
    * 引用的 blob 按“未知”记账（和旧客户端的快照一样），容量不限（IMPORT_TIER）。
    * 重复导入同一份（同版本、同 sha256）直接返回 existing；用户已经有更新的快照（切换后客户端写过）就拒绝，
    * 不拿旧数据盖新数据。
+   *
+   * 先导的 blob 在快照导入之前、导入中断的这段时间里不会被回收（见 gcBlocked）：没有当前快照时回收整体暂停；
+   * 导入的快照引用未知，只要它还保留着，回收也整体暂停。所以分几天导、中途停下再接着跑都不会丢 blob
+   * （app/internal/syncer/import_test.go 的 TestImportedBlobsAreKept）。
    */
   private async importSnapshot(request: Request, userId: string): Promise<Response> {
     const header = (name: string) => (request.headers.get(name) ?? "").trim();
     const version = header("x-klip-import-version");
     const updatedAt = header("x-klip-import-updated-at");
     const expected = header("x-klip-import-sha256").toLowerCase();
-    if (!/^[0-9]{1,16}$/.test(version) || Number.isNaN(Date.parse(updatedAt)) || !/^[0-9a-f]{64}$/.test(expected)) {
+    // 版本号在下面按 JavaScript 数字比较新旧，所以必须是安全整数（毫秒时间戳远在范围内）。
+    if (!/^[0-9]{1,16}$/.test(version) || !Number.isSafeInteger(Number(version)) || Number.isNaN(Date.parse(updatedAt)) || !/^[0-9a-f]{64}$/.test(expected)) {
       await drainBody(request);
-      return errorJson(400, "import needs x-klip-import-version (digits), x-klip-import-updated-at (a time) and x-klip-import-sha256");
+      return errorJson(400, "import needs x-klip-import-version (digits, a safe integer), x-klip-import-updated-at (a time) and x-klip-import-sha256");
     }
     await this.withCommit(async () => {
       await this.finishReset(userId);

@@ -171,6 +171,9 @@ def manifest_problem(latest: dict) -> str | None:
     version = str(latest.get("version", "")).strip()
     if not re.fullmatch(r"[0-9]{1,16}", version):
         return f"the version {version!r} is not 1 to 16 digits"
+    if int(version) > 2**53 - 1:
+        # The server orders versions as JavaScript numbers.
+        return f"the version {version!r} is over 2^53 - 1"
     updated = str(latest.get("updatedAt") or "").strip()
     try:
         if not ISO_TIME.match(updated):

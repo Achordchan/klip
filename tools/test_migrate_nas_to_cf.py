@@ -238,6 +238,7 @@ class Preflight(unittest.TestCase):
 
     def test_a_manifest_the_server_would_refuse(self) -> None:
         for field, value, said in (("version", "12345678901234567", "not 1 to 16 digits"),
+                                   ("version", "9007199254740993", "over 2^53 - 1"),
                                    ("updatedAt", "yesterday", "not an ISO 8601 time"),
                                    ("updatedAt", "2026-11-20T08:00:00", "not an ISO 8601 time")):
             doc = json.loads((self.alice / "manifest.json").read_text())
