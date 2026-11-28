@@ -20,3 +20,5 @@ func TestStopAppWithoutAProcessListFails(t *testing.T) {
 		t.Fatal("an unknown state taken for ended")
 	}
 }
+
+func setAtomicSwapForTest(v *bool) { testAtomicSwap = v }

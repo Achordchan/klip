@@ -312,7 +312,7 @@ func (c *Coordinator) Apply(ctx context.Context) {
 	canWrite := c.installDirWritable()
 	if info.HasSupportedPackage(c.Client.runtime()) && !canWrite {
 		if _, mac := c.macBundle(); mac {
-			fail("更新失败", "没有权限替换 Klip 所在位置的程序，无法自动更新。请到发布页下载新版本："+strings.TrimSpace(c.manualURL(info)))
+			fail("更新失败", "Klip 所在的位置不能自动更新（没有权限替换程序，或所在磁盘不是 APFS）。请下载新版本手动安装："+strings.TrimSpace(c.manualURL(info)))
 			return
 		}
 		if !c.hasInstaller(info) {
@@ -393,9 +393,12 @@ func (c *Coordinator) installDirWritable() bool {
 	}
 	if app, mac := c.macBundle(); mac {
 		// What the swap needs: entries of the bundle's folder renamed, the
-		// bundle and one beside it of the same folder. Nothing is written to
-		// look, as a file inside the bundle would break its seal.
-		return canRenameIn(filepath.Dir(app), app)
+		// bundle and one beside it of the same folder, on a volume that
+		// exchanges two folders in one step (else the helper would refuse,
+		// and a mandatory update would come back at every start). Nothing is
+		// written to look, as a file inside the bundle would break its seal.
+		dir := filepath.Dir(app)
+		return canRenameIn(dir, app) && swapsAtomically(dir)
 	}
 	dir := filepath.Dir(c.Exe)
 	f, err := os.CreateTemp(dir, ".klip-write-test-*")

@@ -597,3 +597,21 @@ func TestRecoverBundleSwap(t *testing.T) {
 		t.Fatal("the helper's record was taken")
 	}
 }
+
+// A volume that cannot swap two folders in one step (not APFS): the bundle
+// there is updated by hand, and a mandatory version does not hold it.
+func TestBundleOnAVolumeWithoutTheSwapIsUpdatedByHand(t *testing.T) {
+	needMac(t)
+	app := makeBundle(t, t.TempDir(), "1.0.12", BundleID)
+	c := NewCoordinator(&Client{Current: "1.0.12"}, t.TempDir(), filepath.Join(app, "Contents", "MacOS", "Klip"), func() {})
+	c.state.Info = &Info{Version: "1.0.13", Mandatory: true, PackageKind: "zip", PackageRuntime: CurrentRuntime(), PackageURL: "https://x/y.zip", PackageSHA256: "AA"}
+	if !c.installDirWritable() || c.MustUpdate() == nil {
+		t.Fatal("an APFS folder of the user's")
+	}
+	no := false
+	setAtomicSwapForTest(&no)
+	defer setAtomicSwapForTest(nil)
+	if c.installDirWritable() || c.MustUpdate() != nil || c.autoEligible(c.state.Info) {
+		t.Fatal("held to an update it cannot install")
+	}
+}

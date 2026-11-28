@@ -64,6 +64,18 @@ def build(version: str, arch: str, out: Path, ldflags: str) -> Path:
     return out / f"Klip-{version}-mac-{suffix}.zip"
 
 
+def go_quote(arg: str) -> str:
+    """One argument of -ldflags, which Go splits again at spaces: quoted as
+    its flag parser reads quotes (a folder with spaces stays one value)."""
+    if not any(c.isspace() or c in "'\"" for c in arg):
+        return arg
+    if "'" not in arg:
+        return "'" + arg + "'"
+    if '"' not in arg:
+        return '"' + arg + '"'
+    raise SystemExit(f"cannot pass {arg!r} to the linker: it has both kinds of quotes")
+
+
 def bundle_version(app: Path) -> str:
     try:
         with open(app / "Contents" / "Info.plist", "rb") as f:
@@ -72,10 +84,22 @@ def bundle_version(app: Path) -> str:
         return ""
 
 
+def processes() -> list[tuple[int, str]]:
+    """Every process with its command line, as ps gives them."""
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, check=True).stdout
+    procs = []
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if pid.isdigit():
+            procs.append((int(pid), command.strip()))
+    return procs
+
+
 def running_from(app: Path) -> list[str]:
+    """The processes whose program is the app's, compared as it is (pgrep
+    would read the path as a pattern)."""
     exe = str(app / "Contents" / "MacOS" / "Klip")
-    out = subprocess.run(["pgrep", "-fl", exe], capture_output=True, text=True).stdout
-    return [line for line in out.splitlines() if line.strip()]
+    return [f"{pid} {cmd}" for pid, cmd in processes() if cmd == exe or cmd.startswith(exe + " ")]
 
 
 def stop(work: Path) -> None:
@@ -83,9 +107,10 @@ def stop(work: Path) -> None:
     update helper), no other, and not this test."""
     import os
 
+    prefix = str(work) + os.sep  # the folder's own programs, not one whose name begins the same
+
     def pids() -> list[int]:
-        out = subprocess.run(["pgrep", "-f", str(work)], capture_output=True, text=True).stdout
-        return [p for p in (int(x) for x in out.split()) if p not in (os.getpid(), os.getppid())]
+        return [pid for pid, cmd in processes() if cmd.startswith(prefix) and pid not in (os.getpid(), os.getppid())]
 
     for sig in ("-TERM", "-KILL"):
         for pid in pids():
@@ -123,13 +148,13 @@ def main() -> int:
     if not key.exists():
         sign("genkey", "-out", str(key))
     pub = sign("pubkey", "-key", str(key))
-    ldflags = " ".join([
-        f"-X klip/internal/app.UpdateManifestURL=http://127.0.0.1:{PORT}/manifest.signed.json",
-        f"-X klip/internal/update.ReleaseKey={pub}",
-        f"-X klip/internal/paths.TestRoot={data}",
-        f"-X klip/internal/update.BundleID={BUNDLE_ID}",
-        f"-X main.appName={NAME}",
-        "-X main.testInstallIdle=0s",
+    ldflags = " ".join("-X " + go_quote(v) for v in [
+        f"klip/internal/app.UpdateManifestURL=http://127.0.0.1:{PORT}/manifest.signed.json",
+        f"klip/internal/update.ReleaseKey={pub}",
+        f"klip/internal/paths.TestRoot={data}",
+        f"klip/internal/update.BundleID={BUNDLE_ID}",
+        f"main.appName={NAME}",
+        "main.testInstallIdle=0s",
     ])
     build(current, arch, work / "current", ldflags)
     serve = work / "serve"

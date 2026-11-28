@@ -42,6 +42,22 @@ func verifySignature(app string) error {
 	return nil
 }
 
+// swapsAtomically says whether the volume of dir exchanges two folders in
+// one step (renamex_np RENAME_SWAP): APFS does. Other volumes (HFS+, network
+// shares, FAT) are updated by hand. testAtomicSwap, for tests, answers instead.
+func swapsAtomically(dir string) bool {
+	if testAtomicSwap != nil {
+		return *testAtomicSwap
+	}
+	var st unix.Statfs_t
+	if unix.Statfs(dir, &st) != nil {
+		return false
+	}
+	return unix.ByteSliceToString(st.Fstypename[:]) == "apfs"
+}
+
+var testAtomicSwap *bool
+
 // renameSwap is renamex_np with RENAME_SWAP; tests make it unsupported.
 var renameSwap = func(a, b string) error { return unix.RenamexNp(a, b, unix.RENAME_SWAP) }
 
