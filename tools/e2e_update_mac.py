@@ -82,10 +82,20 @@ def stop(work: Path) -> None:
     """Stops the programs started from the test's folder (the app and its
     update helper), no other, and not this test."""
     import os
-    out = subprocess.run(["pgrep", "-f", str(work)], capture_output=True, text=True).stdout
-    for pid in (int(x) for x in out.split()):
-        if pid not in (os.getpid(), os.getppid()):
-            subprocess.run(["kill", str(pid)], capture_output=True)
+
+    def pids() -> list[int]:
+        out = subprocess.run(["pgrep", "-f", str(work)], capture_output=True, text=True).stdout
+        return [p for p in (int(x) for x in out.split()) if p not in (os.getpid(), os.getppid())]
+
+    for sig in ("-TERM", "-KILL"):
+        for pid in pids():
+            subprocess.run(["kill", sig, str(pid)], capture_output=True)
+        for _ in range(50):  # a program just started may take its signal late
+            if not pids():
+                return
+            time.sleep(0.1)
+    if pids():
+        print(f"warning: test processes still running: {pids()}")
 
 
 def show(path: Path) -> None:
