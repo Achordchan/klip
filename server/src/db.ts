@@ -1,7 +1,7 @@
 // D1 上的账号、令牌、卡密、订阅与验证码。
 
-import type { Env } from "./env";
-import { getTierPolicy, normalizeTierName } from "./env";
+import type { Env, TierPolicies, TierPolicy } from "./env";
+import { DEFAULT_TIERS, getTierPolicy, normalizeTierName, tierKey } from "./env";
 import { DAY_MS, PASSWORD_CODE_DIGITS, PASSWORD_CODE_MAX_ATTEMPTS, PASSWORD_CODE_RESEND_COOLDOWN_SECONDS, PASSWORD_CODE_TTL_MINUTES, newId, normalizeEmail, nowIso, parseUtc, sha256Hex } from "./util";
 
 export interface UserRow {
@@ -148,10 +148,83 @@ export function generateCardCode(): string {
   return `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8, 12)}-${code.slice(12, 16)}`;
 }
 
+// ---- 套餐（见 migrations/0003_tier_overrides.sql） ----
+
+interface TierOverrideRow {
+  tier: string;
+  storage_limit_bytes: number;
+  retention_days: number;
+  updated_at: string;
+}
+
+async function readTierOverrides(env: Env): Promise<TierOverrideRow[]> {
+  try {
+    const { results } = await env.DB.prepare("SELECT tier,storage_limit_bytes,retention_days,updated_at FROM tier_overrides").all<TierOverrideRow>();
+    return results;
+  } catch (e) {
+    // 只有“还没跑迁移、没有这张表”时才退回默认值（先部署了代码、后跑迁移的那一小段时间）。
+    // 别的错误照抛：读失败时悄悄退回默认的保留天数，可能会把站长调长了保留期的备份提前删掉。
+    if (String(e).includes("no such table")) return [];
+    throw e;
+  }
+}
+
+function applyOverrides(rows: TierOverrideRow[]): Record<string, TierPolicy> {
+  const policies: Record<string, TierPolicy> = {};
+  for (const [key, policy] of Object.entries(DEFAULT_TIERS)) policies[key] = { ...policy };
+  for (const row of rows) {
+    const key = tierKey(row.tier);
+    if (key === null) continue;
+    policies[key] = { name: DEFAULT_TIERS[key].name, storageLimitBytes: row.storage_limit_bytes, retentionDays: row.retention_days };
+  }
+  return policies;
+}
+
+/**
+ * 这次请求要用的套餐：默认值叠加后台改过的值。一个请求只读一次，读到的同一份传给所有用到它的地方
+ * （上传时 Worker 把算好的档位随请求交给 DO）。不跨请求缓存：Worker 有很多个实例，
+ * 缓存会让改完之后有的请求用新值、有的用旧值。读的是一张最多四行的表，是 I/O，不占 CPU。
+ */
+export async function loadTierPolicies(env: Env): Promise<TierPolicies> {
+  return applyOverrides(await readTierOverrides(env));
+}
+
+/** 后台的套餐列表：现在生效的值、默认值、是否改过。 */
+export async function listTierSettings(env: Env) {
+  const rows = await readTierOverrides(env);
+  const policies = applyOverrides(rows);
+  return Object.entries(DEFAULT_TIERS).map(([key, defaults]) => {
+    const row = rows.find((r) => tierKey(r.tier) === key);
+    return {
+      tier: defaults.name,
+      storageLimitBytes: policies[key].storageLimitBytes,
+      retentionDays: policies[key].retentionDays,
+      defaultStorageLimitBytes: defaults.storageLimitBytes,
+      defaultRetentionDays: defaults.retentionDays,
+      overridden: row !== undefined,
+      updatedAt: row?.updated_at ?? null,
+    };
+  });
+}
+
+/** key 是 tierKey() 的结果。值已经由调用方校验过。 */
+export async function setTierOverride(env: Env, key: string, storageLimitBytes: number, retentionDays: number): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO tier_overrides (tier,storage_limit_bytes,retention_days,updated_at) VALUES (?,?,?,?) " +
+      "ON CONFLICT(tier) DO UPDATE SET storage_limit_bytes=excluded.storage_limit_bytes, retention_days=excluded.retention_days, updated_at=excluded.updated_at",
+  )
+    .bind(key, storageLimitBytes, retentionDays, nowIso())
+    .run();
+}
+
+export async function deleteTierOverride(env: Env, key: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM tier_overrides WHERE tier=?").bind(key).run();
+}
+
 // ---- 后台列表 ----
 
-export function usageFields(tier: string | null, storageBytes: number) {
-  const policy = getTierPolicy(tier);
+export function usageFields(policies: TierPolicies, tier: string | null, storageBytes: number) {
+  const policy = getTierPolicy(policies, tier);
   return {
     storage_bytes: storageBytes,
     storage_limit_bytes: policy?.storageLimitBytes ?? null,
@@ -161,21 +234,21 @@ export function usageFields(tier: string | null, storageBytes: number) {
 }
 
 export async function listUsers(env: Env) {
-  const { results } = await env.DB.prepare(
+  const [policies, { results }] = await Promise.all([loadTierPolicies(env), env.DB.prepare(
     "SELECT u.id,u.email,u.tier,u.storage_bytes,u.created_at,u.updated_at,s.expires_at " +
       "FROM users u LEFT JOIN subscriptions s ON s.user_id=u.id ORDER BY u.created_at DESC",
-  ).all<{ id: string; email: string; tier: string | null; storage_bytes: number; created_at: string; updated_at: string; expires_at: string | null }>();
+  ).all<{ id: string; email: string; tier: string | null; storage_bytes: number; created_at: string; updated_at: string; expires_at: string | null }>()]);
   return results.map((r) => {
     const tier = normalizeTierName(r.tier);
-    return { id: r.id, email: r.email, tier, created_at: r.created_at, updated_at: r.updated_at, expires_at: r.expires_at, ...usageFields(tier, r.storage_bytes) };
+    return { id: r.id, email: r.email, tier, created_at: r.created_at, updated_at: r.updated_at, expires_at: r.expires_at, ...usageFields(policies, tier, r.storage_bytes) };
   });
 }
 
 export async function listSubscriptions(env: Env) {
-  const { results } = await env.DB.prepare(
+  const [policies, { results }] = await Promise.all([loadTierPolicies(env), env.DB.prepare(
     "SELECT s.user_id,u.email,u.tier,u.storage_bytes,s.expires_at,s.created_at,s.updated_at " +
       "FROM subscriptions s LEFT JOIN users u ON u.id=s.user_id ORDER BY s.updated_at DESC",
-  ).all<{ user_id: string; email: string | null; tier: string | null; storage_bytes: number | null; expires_at: string; created_at: string; updated_at: string }>();
+  ).all<{ user_id: string; email: string | null; tier: string | null; storage_bytes: number | null; expires_at: string; created_at: string; updated_at: string }>()]);
   return results.map((r) => {
     const tier = normalizeTierName(r.tier);
     return {
@@ -185,7 +258,7 @@ export async function listSubscriptions(env: Env) {
       expires_at: r.expires_at,
       created_at: r.created_at,
       updated_at: r.updated_at,
-      ...usageFields(tier, r.storage_bytes ?? 0),
+      ...usageFields(policies, tier, r.storage_bytes ?? 0),
     };
   });
 }

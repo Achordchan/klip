@@ -11,7 +11,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env, TierPolicy } from "./env";
 import { getTierPolicy } from "./env";
 import { hashPassword, verifyPassword } from "./crypto";
-import { createPasswordCode, deletePasswordCode, generatePasswordCode, passwordCodeCooldown, setStorageBytes } from "./db";
+import { createPasswordCode, deletePasswordCode, generatePasswordCode, loadTierPolicies, passwordCodeCooldown, setStorageBytes } from "./db";
 import { buildPasswordCodeMessage, sendMail } from "./smtp";
 import { ACCESS_TOKEN_HOURS, DAY_MS, PASSWORD_CODE_RESEND_COOLDOWN_SECONDS, errorJson, hex, json, nowIso, safeSegment, sseEvent } from "./util";
 
@@ -393,8 +393,12 @@ export class UserStore extends DurableObject<Env> {
     await this.drainCleanup();
     // 恢复改了账目：按用户现在的档位补做一次收尾（清理备份、更新 D1 用量）。
     if (userId) {
-      const row = await this.env.DB.prepare("SELECT tier FROM users WHERE id=?").bind(userId).first<{ tier: string | null }>();
-      const tier = getTierPolicy(row?.tier);
+      // 套餐的容量和保留天数用后台现在的设置（和 Worker 交给上传的是同一份来源）。
+      const [row, policies] = await Promise.all([
+        this.env.DB.prepare("SELECT tier FROM users WHERE id=?").bind(userId).first<{ tier: string | null }>(),
+        loadTierPolicies(this.env),
+      ]);
+      const tier = getTierPolicy(policies, row?.tier);
       if (tier) await this.settle(userId, tier);
       await this.flushUsage(userId); // 没有档位时也要把待写入的用量写掉
     }

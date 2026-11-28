@@ -8,8 +8,10 @@ const state = {
   view: "users",
   users: [],
   cards: [],
+  tiers: [],
+  tierLimits: null,
   auth: null,
-  loaded: { users: false, cards: false },
+  loaded: { users: false, cards: false, tiers: false },
   filter: "all",
   search: "",
   selectedId: null,
@@ -138,7 +140,9 @@ const API_ERRORS = {
   "invalid tier": "套餐不对",
   "current password is incorrect": "当前密码不对",
   "invalid login": "账号不能为空，不能有空格，最长 100 个字符",
-  "admin account changed, please sign in again": "账号刚被别处改过，请重新登录"
+  "admin account changed, please sign in again": "账号刚被别处改过，请重新登录",
+  "invalid storage limit": "容量要在 1 MB 到 1024 GB 之间",
+  "invalid retention days": "保留天数要在 1 到 3650 之间"
 };
 
 async function api(path, body) {
@@ -192,6 +196,7 @@ async function loadUsers() {
   state.users = Array.isArray(data.users) ? data.users : [];
   state.loaded.users = true;
   renderUsers();
+  renderTierUsers();
 }
 
 async function loadCards() {
@@ -203,8 +208,16 @@ async function loadCards() {
   renderCards();
 }
 
+async function loadTiers() {
+  const data = await api("/admin/tiers");
+  setTiers(data.tiers);
+  if (data.limits) state.tierLimits = data.limits;
+  state.loaded.tiers = true;
+  renderTiers();
+}
+
 async function loadAll() {
-  await Promise.all([loadAuth(), loadUsers(), loadCards()]);
+  await Promise.all([loadAuth(), loadUsers(), loadCards(), loadTiers()]);
 }
 
 /** 改完之后在后台对一次服务端的数据，不挡住界面。 */
@@ -557,6 +570,167 @@ async function copyText(text, button) {
   return ok;
 }
 
+// ---- 套餐 ----
+
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
+const UNITS = { MB, GB };
+
+function setTiers(tiers) {
+  state.tiers = Array.isArray(tiers) ? tiers : [];
+}
+
+/** 容量拆成输入框里的数字和单位：整 GB 用 GB，其余用 MB。 */
+function splitBytes(bytes) {
+  const value = Number(bytes || 0);
+  const unit = value >= GB && value % GB === 0 ? "GB" : "MB";
+  return { amount: Number((value / UNITS[unit]).toFixed(2)), unit };
+}
+
+function formatCapacity(bytes) {
+  const { amount, unit } = splitBytes(bytes);
+  return `${amount} ${unit}`;
+}
+
+function tierUsers(tier) {
+  return state.users.filter((user) => user.tier === tier);
+}
+
+function tierDraft(row) {
+  const amount = Number(row.querySelector("[data-field=amount]").value);
+  const unit = row.querySelector(".unit-toggle .active")?.dataset.unit || "MB";
+  const days = Number(row.querySelector("[data-field=days]").value);
+  return { bytes: Math.round(amount * UNITS[unit]), days };
+}
+
+function renderTiers() {
+  const rows = $("tierRows");
+  if (!state.loaded.tiers) {
+    rows.innerHTML = skeletonRows(4);
+    return;
+  }
+  rows.innerHTML = state.tiers.map(tierRowHtml).join("");
+}
+
+function tierUsersHtml(tier) {
+  const users = tierUsers(tier.tier);
+  const over = users.filter((user) => user.over_limit).length;
+  return `<span class="cell-muted">${users.length} 人</span>${over ? `<span class="chip danger">${over} 超额</span>` : ""}`;
+}
+
+/** 用户列表刷新后只更新“用户”这一列，不动正在改的输入框。 */
+function renderTierUsers() {
+  document.querySelectorAll("#tierRows .row[data-tier]").forEach((row) => {
+    const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
+    if (tier) row.querySelector(".tier-users").innerHTML = tierUsersHtml(tier);
+  });
+}
+
+/** 保存或恢复默认之后只重画这一行，别的行里没保存的改动留着。 */
+function rerenderTierRow(row, name) {
+  const tier = state.tiers.find((t) => t.tier === name);
+  if (tier && row.isConnected) row.outerHTML = tierRowHtml(tier);
+}
+
+function tierRowHtml(tier) {
+  const { amount, unit } = splitBytes(tier.storageLimitBytes);
+  const defaults = `默认 ${formatCapacity(tier.defaultStorageLimitBytes)} · ${tier.defaultRetentionDays} 天`;
+  return `
+    <div class="row" role="row" data-tier="${escapeHtml(tier.tier)}">
+      <span class="tier-name">
+        <span class="tier">${escapeHtml(tier.tier)}</span>
+        ${tier.overridden ? `<span class="cell-sub">${defaults}</span>` : ""}
+      </span>
+      <span class="tier-users">${tierUsersHtml(tier)}</span>
+      <span class="capacity-field">
+        <input data-field="amount" type="number" min="0" step="any" value="${amount}" aria-label="${escapeHtml(tier.tier)} 容量">
+        <span class="unit-toggle" role="group" aria-label="单位">
+          ${["MB", "GB"].map((u) => `<button type="button" data-unit="${u}" class="${u === unit ? "active" : ""}">${u}</button>`).join("")}
+        </span>
+      </span>
+      <span class="input-suffix days">
+        <input data-field="days" type="number" min="1" max="3650" value="${escapeHtml(tier.retentionDays)}" aria-label="${escapeHtml(tier.tier)} 备份保留天数">
+        <span>天</span>
+      </span>
+      <span class="tier-actions">
+        ${tier.overridden ? `<button class="btn small" type="button" data-action="reset">恢复默认</button>` : ""}
+        <button class="btn-accent small" type="button" data-action="save" disabled>保存</button>
+      </span>
+    </div>`;
+}
+
+/** 改了输入才能点保存。 */
+function syncTierRow(row) {
+  const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
+  if (!tier) return;
+  const draft = tierDraft(row);
+  const save = row.querySelector("[data-action=save]");
+  if (!save.classList.contains("is-busy")) save.disabled = draft.bytes === tier.storageLimitBytes && draft.days === tier.retentionDays;
+}
+
+/** 保存或恢复默认之后，用户列表里这个套餐的上限和超额马上跟着变，再在后台对一次服务端。 */
+function applyTierToUsers(tiers) {
+  const byName = new Map(tiers.map((t) => [t.tier, t]));
+  state.users = state.users.map((user) => {
+    const tier = byName.get(user.tier);
+    if (!tier) return user;
+    const bytes = Number(user.storage_bytes || 0);
+    return { ...user, storage_limit_bytes: tier.storageLimitBytes, retention_days: tier.retentionDays, over_limit: bytes > tier.storageLimitBytes };
+  });
+  renderUsers();
+  renderTierUsers();
+}
+
+/** 调小之后会删掉的东西要先确认：新超额的用户、或者保留期变短。 */
+function confirmTierChange(tier, bytes, days) {
+  const lines = [];
+  const newlyOver = tierUsers(tier.tier).filter((user) => !user.over_limit && Number(user.storage_bytes || 0) > bytes).length;
+  if (newlyOver) lines.push(`${newlyOver} 个用户会超额，他们下次同步时会从最旧的开始删备份。`);
+  if (days < tier.retentionDays) lines.push(`超过 ${days} 天的备份会在用户下次同步时删除。`);
+  if (!lines.length) return true;
+  return window.confirm(`${tier.tier}：${lines.join("\n")}\n\n删掉的备份不能恢复。继续？`);
+}
+
+async function saveTier(row, button) {
+  const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
+  if (!tier) return;
+  const limits = state.tierLimits || { minStorageLimitBytes: MB, maxStorageLimitBytes: 1024 * GB, minRetentionDays: 1, maxRetentionDays: 3650 };
+  const { bytes, days } = tierDraft(row);
+  if (!(Number.isFinite(bytes) && bytes >= limits.minStorageLimitBytes && bytes <= limits.maxStorageLimitBytes)) {
+    toast(API_ERRORS["invalid storage limit"], "error");
+    row.querySelector("[data-field=amount]").focus();
+    return;
+  }
+  if (!(Number.isInteger(days) && days >= limits.minRetentionDays && days <= limits.maxRetentionDays)) {
+    toast(API_ERRORS["invalid retention days"], "error");
+    row.querySelector("[data-field=days]").focus();
+    return;
+  }
+  if (!confirmTierChange(tier, bytes, days)) return;
+  await withBusy(button, async () => {
+    const data = await api("/admin/tiers", { tier: tier.tier, storageLimitBytes: bytes, retentionDays: days });
+    setTiers(data.tiers);
+    applyTierToUsers(state.tiers);
+    rerenderTierRow(row, tier.tier);
+    toast(`${tier.tier} 已改为 ${formatCapacity(bytes)} · ${days} 天`);
+    syncInBackground(loadUsers);
+  });
+}
+
+async function resetTier(row, button) {
+  const tier = state.tiers.find((t) => t.tier === row.dataset.tier);
+  if (!tier) return;
+  if (!confirmTierChange(tier, tier.defaultStorageLimitBytes, tier.defaultRetentionDays)) return;
+  await withBusy(button, async () => {
+    const data = await api("/admin/tiers", { tier: tier.tier, reset: true });
+    setTiers(data.tiers);
+    applyTierToUsers(state.tiers);
+    rerenderTierRow(row, tier.tier);
+    toast(`${tier.tier} 已恢复默认`);
+    syncInBackground(loadUsers);
+  });
+}
+
 // ---- 视图 ----
 
 function syncSegmented(selector, key, value) {
@@ -566,7 +740,7 @@ function syncSegmented(selector, key, value) {
 }
 
 function setView(view) {
-  const next = view === "cards" ? "cards" : "users";
+  const next = ["cards", "tiers"].includes(view) ? view : "users";
   // 离开卡密页之后，“新生成”的高亮就不再需要了。
   if (state.view === "cards" && next !== "cards" && state.newCodes.length) {
     state.newCodes = [];
@@ -575,6 +749,7 @@ function setView(view) {
   state.view = next;
   $("usersView").hidden = state.view !== "users";
   $("cardsView").hidden = state.view !== "cards";
+  $("tiersView").hidden = state.view !== "tiers";
   document.querySelectorAll(".nav-item").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === state.view);
   });
@@ -715,7 +890,7 @@ function bindEvents() {
     if (refreshButtons().some((b) => b.classList.contains("spinning"))) return;
     refreshButtons().forEach((b) => b.classList.add("spinning"));
     try {
-      await Promise.all([loadUsers(), loadCards()]);
+      await Promise.all([loadUsers(), loadCards(), loadTiers()]);
     } finally {
       refreshButtons().forEach((b) => b.classList.remove("spinning"));
     }
@@ -780,6 +955,32 @@ function bindEvents() {
     if (await copyText(state.newCodes.join("\n"))) toast(`已复制 ${state.newCodes.length} 张`);
   });
 
+  const tierRows = $("tierRows");
+  tierRows.addEventListener("input", (event) => {
+    const row = event.target.closest(".row[data-tier]");
+    if (row) syncTierRow(row);
+  });
+  tierRows.addEventListener("click", (event) => {
+    const row = event.target.closest(".row[data-tier]");
+    if (!row) return;
+    const unit = event.target.closest(".unit-toggle button");
+    if (unit) {
+      row.querySelectorAll(".unit-toggle button").forEach((b) => b.classList.toggle("active", b === unit));
+      syncTierRow(row);
+      return;
+    }
+    const action = event.target.closest("button[data-action]");
+    if (action?.dataset.action === "save") saveTier(row, action).catch(handleError);
+    if (action?.dataset.action === "reset") resetTier(row, action).catch(handleError);
+  });
+  tierRows.addEventListener("keydown", (event) => {
+    const row = event.target.closest(".row[data-tier]");
+    if (row && event.key === "Enter" && event.target.matches("input")) {
+      const save = row.querySelector("[data-action=save]");
+      if (!save.disabled) saveTier(row, save).catch(handleError);
+    }
+  });
+
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     if ($("accountOverlay").classList.contains("visible")) closeAccountDialog();
@@ -793,6 +994,7 @@ function bootstrap() {
   setView(new URLSearchParams(location.search).get("view"));
   renderUsers();
   renderCards();
+  renderTiers();
 
   if (!getToken()) {
     showLogin();

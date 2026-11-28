@@ -37,26 +37,46 @@ export interface TierPolicy {
   storageLimitBytes: number;
 }
 
-const MB = 1024 * 1024;
-const GB = 1024 * MB;
+export const MB = 1024 * 1024;
+export const GB = 1024 * MB;
 
-const TIERS: Record<string, TierPolicy> = {
+/** 各套餐的默认值。站长在后台改过的值存在 D1 的 tier_overrides 表里，优先于这里（见 db.loadTierPolicies）。 */
+export const DEFAULT_TIERS: Readonly<Record<string, TierPolicy>> = {
   mini: { name: "Mini", retentionDays: 30, storageLimitBytes: 100 * MB },
   plus: { name: "Plus", retentionDays: 90, storageLimitBytes: 500 * MB },
   pro: { name: "Pro", retentionDays: 365, storageLimitBytes: 2 * GB },
   ultra: { name: "Ultra", retentionDays: 730, storageLimitBytes: 10 * GB },
 };
 
+/** 一次请求里用的全部套餐（默认值叠加后台改过的值），键是小写的套餐名。 */
+export type TierPolicies = Readonly<Record<string, TierPolicy>>;
+
 export const SUPPORTED_TIERS = ["Mini", "Plus", "Pro", "Ultra"];
 
-export function normalizeTierName(value: unknown): string | null {
+/** 后台可以设的范围。 */
+export const TIER_LIMITS = {
+  minStorageLimitBytes: 1 * MB,
+  maxStorageLimitBytes: 1024 * GB,
+  minRetentionDays: 1,
+  maxRetentionDays: 3650,
+};
+
+/** 小写的套餐名；不是这四个之一就是 null（只认自己的键，"constructor" 之类不会被当成套餐）。 */
+export function tierKey(value: unknown): string | null {
   if (value === null || value === undefined) return null;
-  return TIERS[String(value).trim().toLowerCase()]?.name ?? null;
+  const key = String(value).trim().toLowerCase();
+  return Object.hasOwn(DEFAULT_TIERS, key) ? key : null;
 }
 
-export function getTierPolicy(value: unknown): TierPolicy | null {
-  if (value === null || value === undefined) return null;
-  return TIERS[String(value).trim().toLowerCase()] ?? null;
+export function normalizeTierName(value: unknown): string | null {
+  const key = tierKey(value);
+  return key === null ? null : DEFAULT_TIERS[key].name;
+}
+
+/** 按用户的套餐名取它的容量和保留天数。policies 要用这次请求读到的那份（db.loadTierPolicies）。 */
+export function getTierPolicy(policies: TierPolicies, value: unknown): TierPolicy | null {
+  const key = tierKey(value);
+  return key === null ? null : policies[key] ?? null;
 }
 
 export function envFlag(value: string | undefined, fallback: boolean): boolean {
