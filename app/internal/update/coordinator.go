@@ -571,16 +571,17 @@ func (c *Coordinator) startBundle(p *Prepared, commitFile string) error {
 		return errors.New("the program does not run from its bundle")
 	}
 	plan := Plan{
-		PID:        c.pid(),
-		InstallDir: app,
-		NewBundle:  p.AppBundle,
-		ManualURL:  c.manualURLOf(p.Version),
-		BackupDir:  filepath.Join(c.Root, "backups", p.Version+"-"+c.now().Format("20060102-150405")),
-		LogPath:    filepath.Join(c.Root, "last_light_update.log"),
-		Version:    p.Version,
-		ResultPath: c.ResultPath(),
-		Quiet:      commitFile != "",
-		CommitFile: commitFile,
+		PID:         c.pid(),
+		InstallDir:  app,
+		NewBundle:   p.AppBundle,
+		ManualURL:   c.manualURLOf(p.Version),
+		StartedFile: c.StartedPath(),
+		BackupDir:   filepath.Join(c.Root, "backups", p.Version+"-"+c.now().Format("20060102-150405")),
+		LogPath:     filepath.Join(c.Root, "last_light_update.log"),
+		Version:     p.Version,
+		ResultPath:  c.ResultPath(),
+		Quiet:       commitFile != "",
+		CommitFile:  commitFile,
 	}
 	return c.launchPlan(plan, p.Version)
 }

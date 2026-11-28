@@ -259,6 +259,11 @@ func (p *program) ready() {
 	mygo.App.OnQuit(p.app.Stop)
 	p.app.Start()
 	p.watchAutoInstall()
+	// Up and running: the helper of a macOS update that started this version
+	// waits for this before it keeps it.
+	if err := p.app.Updates.AcknowledgeStart(); err != nil {
+		log.Println("update: acknowledge start:", err)
+	}
 	// Started by an update that quit Klip while the user was away: the user
 	// is not there to see a window, and should find Klip as they left it.
 	if !p.app.Updates.QuietRelaunch() {

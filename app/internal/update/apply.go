@@ -52,6 +52,10 @@ type Plan struct {
 	// ManualURL, with NewBundle, is the download of the new version, which a
 	// failure names so that it can be installed by hand.
 	ManualURL string `json:"manualUrl,omitempty"`
+	// StartedFile, with NewBundle, is where the new version says that it has
+	// started (Coordinator.AcknowledgeStart): a launch the system accepted is
+	// not yet a program that runs.
+	StartedFile string `json:"startedFile,omitempty"`
 	// CommitFile, when set, must exist once the program has exited, or the
 	// helper does nothing: the program writes it at the moment it quits for
 	// the update. A quiet install is set up before that moment is final, and
@@ -131,6 +135,11 @@ type Hooks struct {
 	CopyTree func(src, dst string) error
 	// Rename is os.Rename; tests make it fail as across volumes.
 	Rename func(src, dst string) error
+	// WaitStarted waits for the new version to say it started (path, the
+	// version it must name), and says whether it did; StopApp ends what runs
+	// from a bundle.
+	WaitStarted func(path, version string) bool
+	StopApp     func(app string)
 }
 
 func (h Hooks) fill() Hooks {
@@ -170,6 +179,12 @@ func (h Hooks) fill() Hooks {
 	}
 	if h.Rename == nil {
 		h.Rename = os.Rename
+	}
+	if h.WaitStarted == nil {
+		h.WaitStarted = func(path, version string) bool { return waitStarted(path, version, startWait, h.Sleep) }
+	}
+	if h.StopApp == nil {
+		h.StopApp = stopApp
 	}
 	return h
 }
@@ -296,7 +311,10 @@ func RunPlan(p Plan, h Hooks) error {
 	}
 
 	if p.NewBundle != "" {
-		unlock()
+		// The whole of it under the lock, the cleaning and a swap back too:
+		// no other helper works on the installation meanwhile. Klip does not
+		// wait for the lock to start (UpdateInProgress), so the new version
+		// can be started and heard from with the lock held.
 		return runBundlePlan(p, h, lg, report)
 	}
 

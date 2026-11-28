@@ -254,7 +254,7 @@ func TestCoordinatorOfABundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := ReadPlan(planPath)
-	if err != nil || p.InstallDir != app || p.NewBundle != staged || p.Quiet {
+	if err != nil || p.InstallDir != app || p.NewBundle != staged || p.Quiet || p.StartedFile != c.StartedPath() {
 		t.Fatalf("%+v %v", p, err)
 	}
 	after, _ := os.ReadDir(filepath.Join(app, "Contents", "MacOS"))
@@ -364,5 +364,62 @@ func TestSwapWithoutAtomicSwapIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(a, "a")); err != nil {
 		t.Fatal("renamed all the same")
+	}
+}
+
+// The new version is kept only once it says it started; one the system
+// launched but that never says so is ended, and the old one put back.
+func TestRunBundlePlanWaitsForTheNewVersion(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	r.plan.StartedFile = filepath.Join(t.TempDir(), "started.json")
+	if err := os.WriteFile(r.plan.StartedFile, []byte(`{"version":"1.0.13"}`), 0o644); err != nil {
+		t.Fatal(err) // a word left by an earlier start: it must not count
+	}
+	var stopped []string
+	h := r.hooks(t, func(string) error { return nil })
+	h.WaitStarted = func(path, version string) bool {
+		return waitStarted(path, version, time.Second, func(time.Duration) {})
+	}
+	h.StopApp = func(app string) { stopped = append(stopped, bundleVersion(t, app)) }
+	if err := RunPlan(r.plan, h); err == nil {
+		t.Fatal("kept a version that never started")
+	}
+	res, _ := ReadResult(r.result)
+	if bundleVersion(t, r.target) != "1.0.12" || strings.Join(stopped, ",") != "1.0.13" || res == nil || !res.RolledBack ||
+		strings.Join(r.opened, ",") != "1.0.13,1.0.12" || len(r.leftovers(t)) != 0 {
+		t.Fatalf("target %s, stopped %q, result %+v, opened %q", bundleVersion(t, r.target), stopped, res, r.opened)
+	}
+
+	// The new version says it started: kept.
+	r = newBundleRig(t)
+	c := &Coordinator{Client: &Client{Current: "1.0.13"}, Root: t.TempDir()}
+	r.plan.StartedFile = c.StartedPath()
+	h = r.hooks(t, func(string) error { return c.AcknowledgeStart() })
+	h.WaitStarted = func(path, version string) bool {
+		return waitStarted(path, version, time.Second, func(time.Duration) {})
+	}
+	h.StopApp = func(string) { t.Fatal("stopped a version that started") }
+	if err := RunPlan(r.plan, h); err != nil || bundleVersion(t, r.target) != "1.0.13" {
+		t.Fatalf("%v %s", err, bundleVersion(t, r.target))
+	}
+}
+
+// Two helpers never work on the installation at once: the second finds the
+// lock held and changes nothing.
+func TestBundleHelpersAreOneAtATime(t *testing.T) {
+	needMac(t)
+	release, err := holdUpdateExclusion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newBundleRig(t)
+	err = RunPlan(r.plan, r.hooks(t, func(string) error { return nil }))
+	release()
+	if !errors.Is(err, errUpdateBusy) || bundleVersion(t, r.target) != "1.0.12" || len(r.opened) != 0 {
+		t.Fatalf("err %v, target %s, opened %q", err, bundleVersion(t, r.target), r.opened)
+	}
+	if err := RunPlan(r.plan, r.hooks(t, func(string) error { return nil })); err != nil {
+		t.Fatalf("the lock was not given back: %v", err)
 	}
 }

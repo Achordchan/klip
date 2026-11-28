@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -59,6 +60,20 @@ func swapPaths(a, b string) error {
 
 // openApp starts a bundle as the Finder does.
 func openApp(app string) error { return run("/usr/bin/open", app) }
+
+// stopApp ends the programs that run from the bundle app: asked first,
+// killed after a while.
+func stopApp(app string) {
+	exe := filepath.Join(app, "Contents", "MacOS", bundleExe)
+	_ = exec.Command("/usr/bin/pkill", "-TERM", "-f", exe).Run()
+	for i := 0; i < 30; i++ {
+		if exec.Command("/usr/bin/pgrep", "-f", exe).Run() != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = exec.Command("/usr/bin/pkill", "-KILL", "-f", exe).Run()
+}
 
 // dirWritable says whether this process may create and rename entries in
 // dir, without writing anything there (inside the bundle a file would break

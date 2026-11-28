@@ -168,7 +168,17 @@ func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
 	// beside is the old bundle now.
 	lg.say("swapped")
 	report(nil, false) // before the new version starts and reads it
-	if lerr := h.OpenApp(target); lerr != nil {
+	if p.StartedFile != "" {
+		_ = os.Remove(p.StartedFile) // a word from an earlier start does not count
+	}
+	lerr := h.OpenApp(target)
+	if lerr == nil && p.StartedFile != "" && !h.WaitStarted(p.StartedFile, p.Version) {
+		// Accepted by the system, but the program never said it runs: it
+		// crashed, or hangs. What runs of it is ended, and the old one put back.
+		lerr = errors.New("the new version did not start")
+		h.StopApp(target)
+	}
+	if lerr != nil {
 		lg.say("failed to start the new program: " + lerr.Error())
 		if serr := h.Swap(beside, target); serr != nil {
 			lg.say("swap back failed: " + serr.Error())
