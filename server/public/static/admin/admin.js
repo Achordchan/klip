@@ -669,6 +669,11 @@ async function updateAccount(event) {
       state.auth = { ...(state.auth || {}), email: data.email || newLogin, usingPreset: false };
       renderAdmin();
       closeAccountDialog();
+      // 服务端换了凭证、这里的响应还没到时，别的请求可能先被拒、弹出了登录框：
+      // 新令牌已经存好，收起登录框，并把那段时间被拒的数据重新拉一遍。
+      $("loginOverlay").classList.remove("visible");
+      $("loginHint").textContent = "";
+      syncInBackground(() => Promise.all([loadUsers(), loadCards()]));
       toast("账号和密码已更新");
     } catch (error) {
       if (error instanceof Unauthorized) return;
