@@ -18,7 +18,7 @@
   "vars": {
     "AUTH_ISSUER": "maccy-self-hosted",
     "AUTH_AUDIENCE": "maccy-client",
-    "ADMIN_EMAIL": "achordchan@gmail.com",
+    "ADMIN_EMAIL": "admin",
     "SMTP_HOST": "",
     "SMTP_PORT": "465",
     "SMTP_USER": "",
@@ -28,4 +28,5 @@
     "SMTP_STARTTLS": "false"
   }
   // 机密用 `wrangler secret put` 设置：AUTH_SIGNING_KEY、ADMIN_KEY、ADMIN_PASSWORD、SMTP_PASSWORD
+  // ADMIN_EMAIL 和 ADMIN_PASSWORD 是后台的预设账号，在后台改过账号密码之后就不再用它们（见 README）。
 }
