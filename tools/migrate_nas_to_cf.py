@@ -37,6 +37,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import struct
 import sys
@@ -127,6 +128,63 @@ def upload_body(path: Path) -> tuple[bytes, bool]:
     return gzip.compress(body, 6), True
 
 
+def snapshot_body(path: Path) -> tuple[bytes, bool]:
+    """A snapshot as it is sent: gzipped, or as it is when gzip does not make
+    it fit. A Problem when neither fits in a request."""
+    raw = path.read_bytes()
+    packed = gzip.compress(raw, 6)
+    if len(packed) <= REQUEST_LIMIT:
+        return packed, True
+    if len(raw) <= REQUEST_LIMIT:
+        return raw, False
+    raise Problem(f"{path}: over the request limit ({REQUEST_LIMIT:,} bytes) even gzipped")
+
+
+def referenced_blobs(snapshot: Path) -> set[str]:
+    """The blobs a snapshot needs: the images and files kept as a blob
+    (blobSha256 set, no bytes in the snapshot). Older snapshots keep every
+    image and file inline and have no blobSha256 column."""
+    try:
+        conn = sqlite3.connect(f"file:{snapshot}?mode=ro&immutable=1", uri=True)
+        try:
+            out = set()
+            for table in ("item_images", "item_files"):
+                cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+                if "blobSha256" not in cols:
+                    continue
+                inline = "bytes IS NOT NULL" if "bytes" in cols else "0"
+                for (sha,) in conn.execute(f"SELECT blobSha256 FROM {table} WHERE blobSha256 IS NOT NULL AND blobSha256 != '' AND NOT ({inline})"):
+                    out.add(str(sha).strip().lower())
+            return out
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        raise Problem(f"{snapshot}: not a snapshot that can be read ({e})") from None
+
+
+ISO_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+
+
+def manifest_problem(latest: dict) -> str | None:
+    """Why the import route would refuse this manifest entry
+    (UserStore.importSnapshot: a version of 1 to 16 digits, a time, a sha256)."""
+    version = str(latest.get("version", "")).strip()
+    if not re.fullmatch(r"[0-9]{1,16}", version):
+        return f"the version {version!r} is not 1 to 16 digits"
+    updated = str(latest.get("updatedAt") or "").strip()
+    try:
+        if not ISO_TIME.match(updated):
+            raise ValueError
+        datetime.datetime.fromisoformat(updated.replace("Z", "+00:00"))
+    except ValueError:
+        return f"the time {updated!r} is not an ISO 8601 time with a zone"
+    meta = latest.get("snapshot")
+    sha = str(meta.get("sha256", "") if isinstance(meta, dict) else "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        return f"the checksum {sha!r} is not a sha256"
+    return None
+
+
 def read_accounts(db: Path) -> dict:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
@@ -177,7 +235,7 @@ def user_files(data: Path, user_id: str) -> tuple[list[tuple[str, Path]], dict |
             if sha256_file(p) != sha:
                 raise Problem(f"{p}: the content is not what its name says")
             if p.stat().st_size > REQUEST_LIMIT and len(upload_body(p)[0]) > REQUEST_LIMIT:
-                raise Problem(f"{p}: over {REQUEST_LIMIT // 1024 // 1024} MB even gzipped")
+                raise Problem(f"{p}: over the request limit ({REQUEST_LIMIT:,} bytes) even gzipped")
             blobs.append((sha, p))
     manifest, snapshot = root / "manifest.json", root / "snapshot.sqlite"
     if manifest.is_file() != snapshot.is_file():
@@ -227,6 +285,8 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="read and check everything, send nothing")
     ap.add_argument("--state", default="", help="progress file (default: migrate-state-<server>.json next to the data folder)")
     ap.add_argument("--user", default="", help="only this user id (after the accounts)")
+    ap.add_argument("--allow-missing-blobs", action="store_true",
+                    help="move snapshots whose images or files are not in the export (they are missing on the old server too)")
     ap.add_argument("--allow-password-reset", action="store_true",
                     help="move users whose password hash the new server cannot verify; they must reset the password afterwards")
     a = ap.parse_args()
@@ -239,7 +299,7 @@ def main() -> int:
     users = [u for u in accounts["users"] if not a.user or u["id"] == a.user]
 
     # Look at everything first: what would be sent, and whether it is whole.
-    plan, problems, resets = [], [], []
+    plan, problems, resets, missing_blobs = [], [], [], []
     total_blobs = total_bytes = 0
     for u in users:
         why = hash_problem(u.get("password_hash"))
@@ -252,20 +312,26 @@ def main() -> int:
             problems.append(str(e))
             continue
         if snap is not None:
-            version = str(latest.get("version", "")).strip()
-            want = str((latest.get("snapshot") or {}).get("sha256", "")).strip().lower()
-            if not version.isdigit() or not latest.get("updatedAt") or len(want) != 64:
-                problems.append(f"{u['email']}: the manifest has no version, time or checksum: {latest}")
+            why = manifest_problem(latest)
+            if why:
+                problems.append(f"{u['email']}: manifest.json: {why}")
                 continue
+            want = str(latest["snapshot"]["sha256"]).strip().lower()
             got = sha256_file(snap)
             if got != want:
                 problems.append(f"{u['email']}: snapshot.sqlite is {got}, the manifest says {want}")
                 continue
-            if snap.stat().st_size > REQUEST_LIMIT:
-                # Sent gzipped: only what arrives counts against the limit.
-                if len(gzip.compress(snap.read_bytes(), 6)) > REQUEST_LIMIT:
-                    problems.append(f"{u['email']}: the snapshot is over {REQUEST_LIMIT // 1024 // 1024} MB even gzipped")
-                    continue
+            try:
+                snapshot_body(snap)  # what is sent fits in a request
+                absent = sorted(referenced_blobs(snap) - {sha for sha, _ in blobs})
+            except Problem as e:
+                problems.append(f"{u['email']}: {e}")
+                continue
+            if absent:
+                # Devices that download the snapshot could not open these.
+                (missing_blobs if a.allow_missing_blobs else problems).append(
+                    f"{u['email']}: the snapshot needs {len(absent)} blobs the export does not have: {', '.join(absent[:3])}"
+                    f"{', ...' if len(absent) > 3 else ''}")
         total_blobs += len(blobs)
         total_bytes += sum(p.stat().st_size for _, p in blobs) + (snap.stat().st_size if snap else 0)
         plan.append((u, blobs, latest, snap))
@@ -279,8 +345,12 @@ def main() -> int:
         print("PROBLEM:", p)
     if any("the password hash" in p for p in problems):
         print("  (with --allow-password-reset they are moved anyway, and must reset the password on the new server)")
+    if any("blobs the export does not have" in p for p in problems):
+        print("  (if they are missing on the old server too, --allow-missing-blobs moves those snapshots anyway)")
     for r in resets:
         print("PASSWORD RESET NEEDED:", r)
+    for m in missing_blobs:
+        print("MISSING BLOBS:", m)
     if a.dry_run:
         return 1 if problems else 0
     if problems:
@@ -368,9 +438,9 @@ def main() -> int:
                 state["blobs"][u["id"]] = sorted(done)
                 save()
             if snap is not None and state["snapshots"].get(u["id"]) != latest["version"]:
-                body = gzip.compress(snap.read_bytes(), 6)
+                body, gzipped = snapshot_body(snap)
                 r = srv.call("PUT", f"{who}/snapshot", body, {
-                    "Content-Type": "application/octet-stream", "Content-Encoding": "gzip",
+                    "Content-Type": "application/octet-stream", **({"Content-Encoding": "gzip"} if gzipped else {}),
                     "x-klip-import-version": str(latest["version"]),
                     "x-klip-import-updated-at": str(latest["updatedAt"]),
                     "x-klip-import-sha256": str(latest["snapshot"]["sha256"]).lower(),

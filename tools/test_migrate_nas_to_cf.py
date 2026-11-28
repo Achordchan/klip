@@ -34,7 +34,7 @@ HERE = Path(__file__).resolve().parent
 SERVER = HERE.parent / "server"
 WRANGLER = SERVER / "node_modules" / "wrangler" / "bin" / "wrangler.js"
 ADMIN_KEY = "rehearsal-admin-key"
-LIMIT = "4096"  # the request limit in the tests, instead of 100 MB
+LIMIT = "16384"  # the request limit in the tests, instead of 100 MB
 SIGNING_KEY = "rehearsal-signing-key-the-old-servers"
 
 
@@ -99,14 +99,28 @@ CREATE TABLE password_verification_codes (id TEXT PRIMARY KEY, email TEXT NOT NU
     user = root / alice
     blobs = []
     # The third is over the request limit of the tests (LIMIT) and goes gzipped.
-    for content in (b"first picture", b"second picture", b"\0" * 10_000):
+    for content in (b"first picture", b"second picture", b"\0" * 40_000):
         sha = hashlib.sha256(content).hexdigest()
         p = user / "blobs" / sha[:2] / sha[2:4] / f"{sha}.blob"
         p.parent.mkdir(parents=True)
         p.write_bytes(content)
         blobs.append((sha, content))
-    snap = b"SQLite format 3\x00" + b"alice's history " * 5000
-    (user / "snapshot.sqlite").write_bytes(snap)
+    # A snapshot as the clients write it: an image and files kept as blobs
+    # (no bytes), and an older image kept inline.
+    snap_path = user / "snapshot.sqlite"
+    s = sqlite3.connect(snap_path)
+    s.executescript("""
+CREATE TABLE items (id TEXT PRIMARY KEY, text TEXT);
+CREATE TABLE item_images (itemId TEXT, fileName TEXT, blobSha256 TEXT, sizeBytes INTEGER, bytes BLOB);
+CREATE TABLE item_files (itemId TEXT, idx INTEGER, fileName TEXT, blobSha256 TEXT, sizeBytes INTEGER, bytes BLOB);
+""")
+    s.executemany("INSERT INTO items VALUES (?,?)", [(str(i), "alice's history " * 20) for i in range(300)])
+    s.execute("INSERT INTO item_images VALUES ('1','a.png',?,?,NULL)", (blobs[0][0], len(blobs[0][1])))
+    s.execute("INSERT INTO item_images VALUES ('2','old.png',NULL,4,X'01020304')")
+    s.executemany("INSERT INTO item_files VALUES ('3',?,?,?,?,NULL)", [(i, f"f{i}", sha, len(c)) for i, (sha, c) in enumerate(blobs[1:])])
+    s.commit()
+    s.close()
+    snap = snap_path.read_bytes()
     version = str(int((now - datetime.timedelta(hours=3)).timestamp() * 1000))
     updated = py_time(now - datetime.timedelta(hours=3))
     (user / "manifest.json").write_text(json.dumps({"schema": 1, "issuer": "maccy-self-hosted", "subject": alice, "latest": {
@@ -132,6 +146,26 @@ def migrate(data: Path, *extra: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(HERE / "migrate_nas_to_cf.py"), "--data", str(data), *extra],
                           env={**os.environ, "KLIP_ADMIN_KEY": ADMIN_KEY, "KLIP_MIGRATE_REQUEST_LIMIT": LIMIT},
                           capture_output=True, text=True)
+
+
+class SnapshotBody(unittest.TestCase):
+    def test_sent_as_it_is_when_gzip_does_not_help(self) -> None:
+        sys.path.insert(0, str(HERE))
+        import migrate_nas_to_cf as m
+        old, m.REQUEST_LIMIT = m.REQUEST_LIMIT, 1000
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                f = Path(d) / "s"
+                f.write_bytes(os.urandom(990))  # gzip makes it larger than the limit
+                self.assertEqual(m.snapshot_body(f), (f.read_bytes(), False))
+                f.write_bytes(b"\0" * 5000)
+                body, gzipped = m.snapshot_body(f)
+                self.assertTrue(gzipped and len(body) <= 1000)
+                f.write_bytes(os.urandom(1010))
+                with self.assertRaises(m.Problem):
+                    m.snapshot_body(f)
+        finally:
+            m.REQUEST_LIMIT = old
 
 
 class Preflight(unittest.TestCase):
@@ -182,7 +216,7 @@ class Preflight(unittest.TestCase):
         self.assertIn("the content is not what its name says", r.stdout)
 
     def test_a_blob_too_large(self) -> None:
-        big = os.urandom(10_000)  # does not shrink gzipped
+        big = os.urandom(40_000)  # does not shrink gzipped
         sha = hashlib.sha256(big).hexdigest()
         p = self.alice / "blobs" / sha[:2] / sha[2:4] / f"{sha}.blob"
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -190,6 +224,40 @@ class Preflight(unittest.TestCase):
         r = self.dry()
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn(f"{sha}.blob: over", r.stdout)
+
+    def test_a_blob_the_snapshot_needs(self) -> None:
+        sha, _ = self.old["blobs"][1]
+        (self.alice / "blobs" / sha[:2] / sha[2:4] / f"{sha}.blob").unlink()
+        r = self.dry()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"the snapshot needs 1 blobs the export does not have: {sha}", r.stdout)
+        # Missing on the old server too: moved when that is accepted.
+        r = migrate(self.data, "--dry-run", "--allow-password-reset", "--allow-missing-blobs")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("MISSING BLOBS: alice@example.com", r.stdout)
+
+    def test_a_manifest_the_server_would_refuse(self) -> None:
+        for field, value, said in (("version", "12345678901234567", "not 1 to 16 digits"),
+                                   ("updatedAt", "yesterday", "not an ISO 8601 time"),
+                                   ("updatedAt", "2026-11-20T08:00:00", "not an ISO 8601 time")):
+            doc = json.loads((self.alice / "manifest.json").read_text())
+            doc["latest"][field] = value
+            (self.alice / "manifest.json").write_text(json.dumps(doc))
+            r = self.dry()
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(said, r.stdout)
+            self.tearDown()
+            self.setUp()
+
+    def test_a_snapshot_that_is_not_one(self) -> None:
+        junk = b"not a database" * 10
+        (self.alice / "snapshot.sqlite").write_bytes(junk)
+        doc = json.loads((self.alice / "manifest.json").read_text())
+        doc["latest"]["snapshot"]["sha256"] = hashlib.sha256(junk).hexdigest()
+        (self.alice / "manifest.json").write_text(json.dumps(doc))
+        r = self.dry()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("not a snapshot that can be read", r.stdout)
 
     def test_the_progress_of_another_server(self) -> None:
         # A rehearsal's progress does not make the real move skip anything.
