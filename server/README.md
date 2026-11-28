@@ -170,6 +170,10 @@ npx wrangler dev --var ADMIN_KEY:dev-key --var AUTH_SIGNING_KEY:dev-signing-key-
 cd ../app && KLIP_TEST_SERVER=1 go test ./...
 ```
 
+## 从旧服务器迁移
+
+旧服务器 `nas-agent-py` 的账号和每个用户的当前快照，用 `tools/migrate_nas_to_cf.py` 通过后台的导入接口迁过来：`POST /admin/import/accounts`、`PUT /admin/import/users/{id}/blobs/{sha256}`、`PUT /admin/import/users/{id}/snapshot`。快照保留原来的版本号，所以客户端切过来后什么都不用传。完整方案和切换步骤见 [`docs/migrate-sync-to-cf.md`](../docs/migrate-sync-to-cf.md)。
+
 ## 免费额度要留意的地方
 
 - **请求数**：Worker 和 DO 各 10 万次/天。一台一直在线的设备每天大约用掉几百次（推送每 15 分钟重连一次，每次顺带查一次 manifest），所以同时在线的设备数大约在两三百台以内。

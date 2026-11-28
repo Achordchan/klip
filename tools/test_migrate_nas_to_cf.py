@@ -1,0 +1,215 @@
+"""The move from the old server, rehearsed: a data folder written as the old
+server writes it (its tables, Python's times, its password hashes, its
+manifest and folders) is moved by migrate_nas_to_cf.py into a local
+`wrangler dev` of server/, and what a device would meet there is checked:
+the same password, the same refresh token, the same snapshot version and
+checksum, the blobs; a second run changes nothing.
+
+    cd tools && python3 -m unittest test_migrate_nas_to_cf
+
+It needs node and `npm install` in server/; without them it is skipped.
+"""
+from __future__ import annotations
+
+import base64
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import signal
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SERVER = HERE.parent / "server"
+WRANGLER = SERVER / "node_modules" / "wrangler" / "bin" / "wrangler.js"
+ADMIN_KEY = "rehearsal-admin-key"
+SIGNING_KEY = "rehearsal-signing-key-the-old-servers"
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def old_hash(password: str) -> str:
+    """nas-agent-py's password_hasher: ASP.NET's format, PBKDF2-SHA512."""
+    salt = os.urandom(16)
+    sub = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, 100_000, dklen=32)
+    return base64.b64encode(b"\x01" + struct.pack(">III", 2, 100_000, 16) + salt + sub).decode()
+
+
+def py_time(t: datetime.datetime) -> str:
+    return t.astimezone(datetime.timezone.utc).isoformat()  # as format_utc writes it
+
+
+def write_old_data(root: Path) -> dict:
+    """A data folder of the old server: two users, one with a snapshot and
+    blobs, one without anything synced."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    alice, bob = "6f1c2d3e-0000-4000-8000-00000000a11c", "6f1c2d3e-0000-4000-8000-000000000b0b"
+    conn = sqlite3.connect(root / "subscriptions.db")
+    conn.executescript("""
+CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, tier TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE refresh_tokens (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT);
+CREATE TABLE cards (code TEXT PRIMARY KEY, duration_days INTEGER NOT NULL, created_at TEXT NOT NULL, used_at TEXT, used_by TEXT);
+CREATE TABLE subscriptions (user_id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE password_verification_codes (id TEXT PRIMARY KEY, email TEXT NOT NULL, purpose TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, used_at TEXT, created_at TEXT NOT NULL);
+""")
+    created = py_time(now - datetime.timedelta(days=40))
+    conn.executemany("INSERT INTO users VALUES (?,?,?,?,?,?)", [
+        (alice, "alice@example.com", old_hash("alice-password"), "Mini", created, created),
+        (bob, "bob@example.com", old_hash("bob-password"), None, created, created),
+    ])
+    refresh = "alice-refresh-token-from-the-old-server"
+    conn.executemany("INSERT INTO refresh_tokens VALUES (?,?,?,?,?)", [
+        (hashlib.sha256(refresh.encode()).hexdigest(), alice, py_time(now + datetime.timedelta(days=20)), created, None),
+        (hashlib.sha256(b"expired").hexdigest(), alice, py_time(now - datetime.timedelta(days=1)), created, None),
+        (hashlib.sha256(b"revoked").hexdigest(), bob, py_time(now + datetime.timedelta(days=20)), created, py_time(now)),
+    ])
+    conn.executemany("INSERT INTO cards VALUES (?,?,?,?,?)", [
+        ("CARD-USED", 30, created, created, alice), ("CARD-FREE", 90, created, None, None)])
+    conn.execute("INSERT INTO subscriptions VALUES (?,?,?,?)", (alice, py_time(now + datetime.timedelta(days=20)), created, created))
+    conn.execute("INSERT INTO password_verification_codes VALUES ('c1','alice@example.com','reset','x',?,0,NULL,?)", (created, created))
+    conn.commit()
+    conn.close()
+
+    user = root / alice
+    blobs = []
+    for content in (b"first picture", b"second picture"):
+        sha = hashlib.sha256(content).hexdigest()
+        p = user / "blobs" / sha[:2] / sha[2:4] / f"{sha}.blob"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(content)
+        blobs.append((sha, content))
+    snap = b"SQLite format 3\x00" + b"alice's history " * 5000
+    (user / "snapshot.sqlite").write_bytes(snap)
+    version = str(int((now - datetime.timedelta(hours=3)).timestamp() * 1000))
+    updated = py_time(now - datetime.timedelta(hours=3))
+    (user / "manifest.json").write_text(json.dumps({"schema": 1, "issuer": "maccy-self-hosted", "subject": alice, "latest": {
+        "version": version, "updatedAt": updated, "deviceId": "", "createdFromVersion": "",
+        "snapshot": {"type": "sqlite", "fileName": "snapshot.sqlite", "sha256": hashlib.sha256(snap).hexdigest(), "size": len(snap)}}}))
+    (user / "backups" / "1700000000000").mkdir(parents=True)  # stays behind
+    (user / "backups" / "1700000000000" / "snapshot.sqlite").write_bytes(b"old backup")
+    return {"alice": alice, "refresh": refresh, "version": version, "updated": updated, "snap": snap, "blobs": blobs}
+
+
+def call(url: str, method: str = "GET", body: bytes | None = None, token: str | None = None) -> tuple[int, bytes]:
+    req = urllib.request.Request(url, data=body, method=method, headers={"Content-Type": "application/json"})
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+@unittest.skipUnless(shutil.which("node") and WRANGLER.exists(), "needs node and npm install in server/")
+class MigrateRehearsal(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="klip-migrate-"))
+        state = self.tmp / "wrangler-state"
+        env = {**os.environ, "WRANGLER_SEND_METRICS": "false", "CI": "1"}
+        subprocess.run(["node", str(WRANGLER), "d1", "migrations", "apply", "DB", "--local", "--persist-to", str(state)],
+                       cwd=SERVER, env=env, check=True, capture_output=True)
+        port = free_port()
+        self.url = f"http://127.0.0.1:{port}"
+        self.log = open(self.tmp / "wrangler.log", "w")
+        self.proc = subprocess.Popen(
+            ["node", str(WRANGLER), "dev", "--local", "--ip", "127.0.0.1", "--port", str(port),
+             "--inspector-port", str(free_port()), "--persist-to", str(state),
+             "--show-interactive-dev-session=false", "--log-level", "warn",
+             "--var", f"ADMIN_KEY:{ADMIN_KEY}", "--var", f"AUTH_SIGNING_KEY:{SIGNING_KEY}", "--var", "SMTP_HOST:"],
+            cwd=SERVER, env=env, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            try:
+                if call(self.url + "/health")[0] == 200:
+                    return
+            except OSError:
+                pass
+            time.sleep(0.3)
+        self.fail("wrangler dev did not start: " + (self.tmp / "wrangler.log").read_text())
+
+    def tearDown(self) -> None:
+        try:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            self.proc.wait(10)
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        self.log.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def migrate(self, data: Path, *extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(HERE / "migrate_nas_to_cf.py"), "--data", str(data), *extra],
+                              env={**os.environ, "KLIP_ADMIN_KEY": ADMIN_KEY}, capture_output=True, text=True)
+
+    def test_move(self) -> None:
+        data = self.tmp / "maccy-agent-data"
+        data.mkdir()
+        old = write_old_data(data)
+
+        dry = self.migrate(data, "--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("to move: 2 users, 1 snapshots, 2 blobs", dry.stdout)
+        self.assertIn("refresh tokens still valid 1", dry.stdout)
+
+        run = self.migrate(data, "--server", self.url)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("users: {'inserted': 2, 'skipped': 0, 'invalid': 0}", run.stdout)
+        self.assertIn("refreshTokens: {'inserted': 1, 'skipped': 0, 'invalid': 0}", run.stdout)
+
+        # The same password, the same refresh token, the subscription.
+        code, body = call(self.url + "/auth/login", "POST", json.dumps({"email": "alice@example.com", "password": "alice-password"}).encode())
+        self.assertEqual(code, 200, body)
+        access = json.loads(body)["accessToken"]
+        code, body = call(self.url + "/auth/refresh", "POST", json.dumps({"refreshToken": old["refresh"]}).encode())
+        self.assertEqual(code, 200, body)
+        code, body = call(self.url + "/subscription/status", token=access)
+        self.assertEqual(code, 200, body)
+        self.assertTrue(json.loads(body).get("isSubscribed") or json.loads(body).get("subscribed"), body)
+
+        # The snapshot as the device last saw it, and the blobs.
+        code, body = call(self.url + "/sync/manifest", token=access)
+        self.assertEqual(code, 200, body)
+        latest = json.loads(body)["latest"]
+        self.assertEqual(latest["version"], old["version"])
+        self.assertEqual(latest["snapshot"]["sha256"], hashlib.sha256(old["snap"]).hexdigest())
+        self.assertEqual(datetime.datetime.fromisoformat(latest["updatedAt"].replace("Z", "+00:00")),
+                         datetime.datetime.fromisoformat(old["updated"]))
+        code, body = call(self.url + "/sync/snapshot", token=access)
+        self.assertEqual((code, body), (200, old["snap"]))
+        for sha, content in old["blobs"]:
+            self.assertEqual(call(self.url + f"/sync/blobs/{sha}", token=access), (200, content))
+
+        # Bob has no subscription and nothing synced: he signs in, and sync is
+        # refused to him as the old server refused it (403).
+        code, body = call(self.url + "/auth/login", "POST", json.dumps({"email": "bob@example.com", "password": "bob-password"}).encode())
+        self.assertEqual(code, 200, body)
+        self.assertEqual(call(self.url + "/sync/manifest", token=json.loads(body)["accessToken"])[0], 403)
+
+        # Again, from the state file and without it: nothing changes.
+        again = self.migrate(data, "--server", self.url)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn("users: {'inserted': 0, 'skipped': 2, 'invalid': 0}", again.stdout)
+        (data.parent / "migrate-state.json").unlink()
+        fresh = self.migrate(data, "--server", self.url)
+        self.assertEqual(fresh.returncode, 0, fresh.stdout + fresh.stderr)
+        code, body = call(self.url + "/sync/manifest", token=access)
+        self.assertEqual(json.loads(body)["latest"]["version"], old["version"])
+
+
+if __name__ == "__main__":
+    unittest.main()

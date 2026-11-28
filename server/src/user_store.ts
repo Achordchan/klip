@@ -50,6 +50,10 @@ interface StoreResult {
 
 const R2_DELETE_BATCH = 1000; // R2 一次 delete 最多 1000 个 key
 
+// 从旧服务器迁移时用的“套餐”：导入不受容量和保留天数限制（迁过来的是用户已经有的数据），
+// 之后的正常上传照常按用户自己的套餐算。
+const IMPORT_TIER: TierPolicy = { name: "import", retentionDays: 36500, storageLimitBytes: Number.MAX_SAFE_INTEGER };
+
 // ---- blob 回收 ----
 // 客户端查缺失 blob（POST /sync/blobs/check）时交来的哈希列表，就是它接下来要上传的快照引用的全部 blob。
 // 服务端把这份列表记成一条“引用声明”（ref_claims），把 token 返回给客户端；客户端上传快照时
@@ -1014,6 +1018,14 @@ export class UserStore extends DurableObject<Env> {
     this.sql.exec("INSERT OR IGNORE INTO meta (k,v) VALUES ('user',?)", userId);
 
     if (url.pathname === "/events") return this.acceptEvents(request);
+    // 迁移：只有后台的导入接口（Worker 里校验过管理员）会转到这两条路径。
+    if (request.method === "PUT" && url.pathname === "/import/snapshot") {
+      const run = this.snapshotLock.then(() => this.importSnapshot(request, userId));
+      this.snapshotLock = run.catch(() => {});
+      return run;
+    }
+    const importedBlob = url.pathname.match(/^\/import\/blobs\/([0-9a-f]{64})$/);
+    if (request.method === "PUT" && importedBlob) return this.uploadBlob(request, userId, importedBlob[1], IMPORT_TIER);
     const tier: TierPolicy | null = JSON.parse(request.headers.get("x-klip-tier") ?? "null");
     if (request.method === "PUT" && !tier) return errorJson(400, "missing tier");
     if (request.method === "PUT" && tier && url.pathname === "/snapshot") {
@@ -1213,6 +1225,125 @@ export class UserStore extends DurableObject<Env> {
     return { refs: claim.set_id as string, token: value };
   }
 
+  private manifestFor(
+    userId: string,
+    latest: { version: string; updatedAt: string; deviceId: string; createdFromVersion: string },
+    snapshot: { sha256: string; size: number },
+  ) {
+    return {
+      schema: 1,
+      issuer: this.env.AUTH_ISSUER,
+      subject: userId,
+      latest: { ...latest, snapshot: { type: "sqlite", fileName: "snapshot.sqlite", sha256: snapshot.sha256, size: snapshot.size } },
+    };
+  }
+
+  /**
+   * 写 manifest，让它指向 key。R2 同一个 key 每秒最多写一次，超了会被限流：先等够间隔，失败了再退避重试几次。
+   * 内容和 snapshotKey 每次都一样，重复写是安全的。写入失败也可能其实已经写进去了：回读核对，
+   * 读不到就把结果不明的待发布快照留给下次上传或 DO 重启时的 reconcilePending；确定没写进去就 discard。
+   * 只在提交锁里调用。
+   */
+  private async writeManifest(userId: string, key: string, manifest: object, discard: () => Promise<void>): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      const wait = this.lastManifestWrite + MANIFEST_WRITE_INTERVAL_MS - Date.now();
+      if (wait > 0) await sleep(wait);
+      try {
+        this.lastManifestWrite = Date.now();
+        await this.env.BUCKET.put(manifestKey(userId), JSON.stringify(manifest), {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+          customMetadata: { snapshotKey: key },
+        });
+        return;
+      } catch (e) {
+        let published: string | undefined;
+        try {
+          published = (await this.env.BUCKET.head(manifestKey(userId)))?.customMetadata?.snapshotKey;
+        } catch {
+          throw e;
+        }
+        if (published === key) return;
+        if (attempt + 1 >= MANIFEST_WRITE_ATTEMPTS) {
+          await discard();
+          throw e;
+        }
+        await sleep(MANIFEST_WRITE_INTERVAL_MS * 2 ** attempt);
+      }
+    }
+  }
+
+  /**
+   * 从旧服务器迁移一个用户的当前快照，保留它原来的版本号、更新时间、设备和来源版本，
+   * 所以客户端切过来之后看到的还是它上次同步的那一份（state_matched），什么都不用传。
+   * 请求头：x-klip-import-version（数字）、x-klip-import-updated-at、x-klip-import-sha256（必填，按它校验），
+   * x-klip-import-device-id、x-klip-import-created-from（可空）。
+   * 引用的 blob 按“未知”记账（和旧客户端的快照一样），容量不限（IMPORT_TIER）。
+   * 重复导入同一份（同版本、同 sha256）直接返回 existing；用户已经有更新的快照（切换后客户端写过）就拒绝，
+   * 不拿旧数据盖新数据。
+   */
+  private async importSnapshot(request: Request, userId: string): Promise<Response> {
+    const header = (name: string) => (request.headers.get(name) ?? "").trim();
+    const version = header("x-klip-import-version");
+    const updatedAt = header("x-klip-import-updated-at");
+    const expected = header("x-klip-import-sha256").toLowerCase();
+    if (!/^[0-9]{1,16}$/.test(version) || Number.isNaN(Date.parse(updatedAt)) || !/^[0-9a-f]{64}$/.test(expected)) {
+      await drainBody(request);
+      return errorJson(400, "import needs x-klip-import-version (digits), x-klip-import-updated-at (a time) and x-klip-import-sha256");
+    }
+    await this.withCommit(async () => {
+      await this.finishReset(userId);
+      await this.reconcilePending(userId);
+    });
+    const same = this.sql.exec<{ current: number; sha256: string }>("SELECT current, sha256 FROM snapshots WHERE version=?", version).toArray()[0];
+    if (same) {
+      await drainBody(request);
+      if (same.current === CURRENT && same.sha256 === expected) return json({ version, sha256: expected, existing: true });
+      return json({ code: "import_version_taken", error: "another snapshot has this version" }, 409);
+    }
+    const newest = this.sql.exec<{ v: number | null }>("SELECT MAX(CAST(version AS INTEGER)) AS v FROM snapshots").one().v ?? 0;
+    if (newest > Number(version)) {
+      await drainBody(request);
+      return json({ code: "import_older_than_current", error: "the user already has a newer snapshot" }, 409);
+    }
+    const key = snapshotKey(userId, version);
+    this.ctx.storage.transactionSync(() => {
+      // 之后分配的版本号都要比它大（nextVersion）。
+      const last = Number(this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k='last_version'").toArray()[0]?.v ?? 0);
+      if (Number(version) > last) this.sql.exec("INSERT OR REPLACE INTO meta (k,v) VALUES ('last_version',?)", version);
+      this.sql.exec(
+        "INSERT INTO snapshots (version,created_ms,size,sha256,current,r2_key,refs) VALUES (?,?,0,'',?,?,NULL)",
+        version,
+        Number(version),
+        PENDING,
+        key,
+      );
+    });
+    const discard = async () => {
+      this.dropPending(version, key);
+      await this.scheduleMaintenance();
+    };
+    let result: StoreResult;
+    try {
+      result = await streamToR2(this.env.BUCKET, key, request.body, this.isGzip(request), { expectedSha256: expected });
+    } catch (e) {
+      await discard();
+      if (e instanceof GzipError) return errorJson(400, "invalid gzip payload");
+      throw e;
+    }
+    if (!result.stored) {
+      await discard();
+      return errorJson(400, "snapshot sha256 mismatch");
+    }
+    this.sql.exec("UPDATE snapshots SET size=?, sha256=? WHERE version=?", result.size, result.sha256, version);
+    const latest = { version, updatedAt, deviceId: header("x-klip-import-device-id"), createdFromVersion: header("x-klip-import-created-from") };
+    const settled = await this.withCommit(async () => {
+      await this.writeManifest(userId, key, this.manifestFor(userId, latest, result), discard);
+      this.promote(version);
+      return this.settle(userId, IMPORT_TIER);
+    });
+    return json({ version, sha256: result.sha256, size: result.size, storageBytes: settled.storageBytes, existing: false });
+  }
+
   /**
    * 上传快照：先登记成“正在发布”，写进 R2，确定放得下，写 manifest，最后才切成当前快照。
    * 任何一步失败都撤销这份待发布的快照，当前快照、manifest、备份都不动；
@@ -1283,48 +1414,7 @@ export class UserStore extends DurableObject<Env> {
 
     const updatedAt = nowIso();
     const settled = await this.withCommit(async () => {
-      const manifest = {
-        schema: 1,
-        issuer: this.env.AUTH_ISSUER,
-        subject: userId,
-        latest: {
-          version,
-          updatedAt,
-          deviceId: "",
-          createdFromVersion: "",
-          snapshot: { type: "sqlite", fileName: "snapshot.sqlite", sha256: result.sha256, size: result.size },
-        },
-      };
-      // R2 同一个 key 每秒最多写一次，超了会被限流：先等够间隔，失败了再退避重试几次。
-      // 内容和 snapshotKey 每次都一样，重复写是安全的。
-      for (let attempt = 0; ; attempt++) {
-        const wait = this.lastManifestWrite + MANIFEST_WRITE_INTERVAL_MS - Date.now();
-        if (wait > 0) await sleep(wait);
-        try {
-          this.lastManifestWrite = Date.now();
-          await this.env.BUCKET.put(manifestKey(userId), JSON.stringify(manifest), {
-            httpMetadata: { contentType: "application/json; charset=utf-8" },
-            customMetadata: { snapshotKey: key },
-          });
-          break;
-        } catch (e) {
-          // 写入失败也可能其实已经写进去了（只是确认没回来）：回读 manifest 核对。
-          let published: string | undefined;
-          try {
-            published = (await this.env.BUCKET.head(manifestKey(userId)))?.customMetadata?.snapshotKey;
-          } catch {
-            // 结果不明：保留这份待发布的快照，下次上传或 DO 重启时再按 manifest 判断。
-            throw e;
-          }
-          // manifest 已经指向它：当作发布成功，继续。
-          if (published === key) break;
-          if (attempt + 1 >= MANIFEST_WRITE_ATTEMPTS) {
-            await discard();
-            throw e;
-          }
-          await sleep(MANIFEST_WRITE_INTERVAL_MS * 2 ** attempt);
-        }
-      }
+      await this.writeManifest(userId, key, this.manifestFor(userId, { version, updatedAt, deviceId: "", createdFromVersion: "" }, result), discard);
       this.promote(version);
       return this.settle(userId, tier);
     });
