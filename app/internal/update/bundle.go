@@ -161,6 +161,13 @@ func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
 		}
 	}
 	lg.say("new bundle beside the program: " + beside)
+	// Checked again where it is now: it may have waited in the staging for
+	// hours, or been copied from another volume. A bundle that is no longer
+	// whole is not swapped in.
+	if err := checkBundle(beside, p.Version); err != nil {
+		_ = os.RemoveAll(beside)
+		return failUnchanged(fmt.Errorf("the new bundle is not whole: %w", err))
+	}
 	if err := h.Swap(beside, target); err != nil {
 		_ = os.RemoveAll(beside)
 		return failUnchanged(fmt.Errorf("swap: %w", err))

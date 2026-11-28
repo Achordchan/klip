@@ -509,3 +509,33 @@ func TestUpdateLockRefusesALink(t *testing.T) {
 		t.Fatal("the mode of a lock not made here was changed")
 	}
 }
+
+// The new bundle is checked again beside the program, before the swap: one
+// damaged while it waited is not installed, and the old one stays.
+func TestRunBundlePlanChecksTheBundleAgain(t *testing.T) {
+	needMac(t)
+	r := newBundleRig(t)
+	if err := os.WriteFile(filepath.Join(r.staged, "Contents", "MacOS", "Klip"), []byte("#!/bin/sh\necho damaged\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunPlan(r.plan, r.hooks(t, func(string) error { return nil })); err == nil || !strings.Contains(err.Error(), "not whole") {
+		t.Fatalf("err %v", err)
+	}
+	if bundleVersion(t, r.target) != "1.0.12" || len(r.leftovers(t)) != 0 || strings.Join(r.opened, ",") != "1.0.12" {
+		t.Fatalf("target %s, left %q, opened %q", bundleVersion(t, r.target), r.leftovers(t), r.opened)
+	}
+}
+
+// A helper that exits before it is ready (it could not have the update
+// lock) is known at once, and the program is not told to quit for it.
+func TestHelperThatExitsEarlyIsNoHelper(t *testing.T) {
+	needMac(t)
+	app := makeBundle(t, t.TempDir(), "1.0.12", BundleID) // its program exits at once
+	quit := false
+	c := NewCoordinator(&Client{Current: "1.0.12"}, t.TempDir(), filepath.Join(app, "Contents", "MacOS", "Klip"), func() { quit = true })
+	started := time.Now()
+	err := c.startPackage(&Prepared{Version: "1.0.13", AppBundle: makeBundle(t, t.TempDir(), "1.0.13", BundleID)}, "")
+	if err == nil || !strings.Contains(err.Error(), "exited before it was ready") || time.Since(started) > 5*time.Second || quit {
+		t.Fatalf("err %v after %v, quit %v", err, time.Since(started), quit)
+	}
+}

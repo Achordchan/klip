@@ -486,11 +486,15 @@ func (c *Coordinator) spawn(helper, plan string) error {
 	if err != nil {
 		return err
 	}
+	// The helper says it is ready only once it holds the update lock: one
+	// that cannot have it (another update of the installation is under way)
+	// exits instead, and the program is not to quit for an update nobody will
+	// install. Its exit is the answer, without waiting out the deadline.
+	reaped := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(reaped) }()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err = os.Stat(p.ReadyFile); err == nil {
-			reaped := make(chan struct{})
-			go func() { _ = cmd.Wait(); close(reaped) }()
 			c.setHelperStop(func() error {
 				// It still waits for this process, which is alive: it has
 				// touched nothing, and may go.
@@ -502,12 +506,16 @@ func (c *Coordinator) spawn(helper, plan string) error {
 			})
 			return nil
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-reaped:
+			return errors.New("the update helper exited before it was ready (another update may be under way)")
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("cannot stop timed-out helper: %w", err)
 	}
-	_ = cmd.Wait()
+	<-reaped
 	return errors.New("update helper readiness timed out")
 }
 
