@@ -175,6 +175,9 @@ func TestRunBundlePlanSwapsAndKeepsTheOld(t *testing.T) {
 		t.Fatalf("the new bundle is not whole: %v", err)
 	}
 	res, _ := ReadResult(r.result)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(r.result), "bundle-swap.json")); !os.IsNotExist(err) {
+		t.Fatal("the record of the swap is left")
+	}
 	if res == nil || !res.OK || len(r.opened) != 1 || r.opened[0] != "1.0.13" || len(r.alerts) != 0 || len(r.leftovers(t)) != 0 {
 		t.Fatalf("result %+v, opened %q, alerts %q, left %q", res, r.opened, r.alerts, r.leftovers(t))
 	}
@@ -537,5 +540,60 @@ func TestHelperThatExitsEarlyIsNoHelper(t *testing.T) {
 	err := c.startPackage(&Prepared{Version: "1.0.13", AppBundle: makeBundle(t, t.TempDir(), "1.0.13", BundleID)}, "")
 	if err == nil || !strings.Contains(err.Error(), "exited before it was ready") || time.Since(started) > 5*time.Second || quit {
 		t.Fatalf("err %v after %v, quit %v", err, time.Since(started), quit)
+	}
+}
+
+// A swap a helper could not see through is settled at the next start: by
+// the new version, which keeps it and puts the old bundle in the backups; by
+// the old one, for which what is beside it is a leftover; and not while a
+// helper holds the lock.
+func TestRecoverBundleSwap(t *testing.T) {
+	needMac(t)
+	setup := func(t *testing.T, running string) (*Coordinator, string, string) {
+		apps := t.TempDir()
+		target := makeBundle(t, apps, "1.0.13", BundleID)
+		oldDir := t.TempDir()
+		old := filepath.Join(apps, ".Klip-update-abcd.app")
+		if err := os.Rename(makeBundle(t, oldDir, "1.0.12", BundleID), old); err != nil {
+			t.Fatal(err)
+		}
+		root := t.TempDir()
+		if err := writeJSON(filepath.Join(root, "bundle-swap.json"), bundleJournal{Target: target, Old: old, Version: "1.0.13"}); err != nil {
+			t.Fatal(err)
+		}
+		c := &Coordinator{Client: &Client{Current: running}, Root: root, Exe: filepath.Join(target, "Contents", "MacOS", "Klip"), Supported: true}
+		return c, old, root
+	}
+
+	c, old, root := setup(t, "1.0.13")
+	if err := c.RecoverBundleSwap(); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := filepath.Glob(filepath.Join(root, "backups", "*", "Klip.app"))
+	if _, err := os.Stat(old); !os.IsNotExist(err) || len(kept) != 1 || bundleVersion(t, kept[0]) != "1.0.12" {
+		t.Fatalf("new version: old %v, kept %q", err, kept)
+	}
+	if _, err := os.Stat(filepath.Join(root, "bundle-swap.json")); !os.IsNotExist(err) {
+		t.Fatal("record left")
+	}
+
+	c, old, root = setup(t, "1.0.12")
+	_ = c.RecoverBundleSwap()
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("old version: the leftover is still there")
+	}
+
+	c, old, root = setup(t, "1.0.13")
+	release, err := holdUpdateExclusion(filepath.Dir(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.RecoverBundleSwap()
+	release()
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("settled under a helper at work")
+	}
+	if _, err := os.Stat(filepath.Join(root, "bundle-swap.json")); err != nil {
+		t.Fatal("the helper's record was taken")
 	}
 }

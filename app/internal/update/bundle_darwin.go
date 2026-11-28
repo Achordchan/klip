@@ -68,27 +68,48 @@ func openApp(app string) error { return run("/usr/bin/open", app) }
 // one is still there after that.
 func stopApp(app string) error {
 	exe := filepath.Join(app, "Contents", "MacOS", bundleExe)
-	signal := func(sig syscall.Signal) bool {
-		pids := pidsOf(exe)
+	// A list that cannot be had says nothing: it is never taken for "none".
+	signal := func(sig syscall.Signal) (bool, error) {
+		pids, err := pidsOf(exe)
+		if err != nil {
+			return false, err
+		}
 		for _, pid := range pids {
 			_ = syscall.Kill(pid, sig)
 		}
-		return len(pids) > 0
+		return len(pids) > 0, nil
 	}
-	gone := func(wait time.Duration) bool {
+	gone := func(wait time.Duration) (bool, error) {
 		for waited := time.Duration(0); waited < wait; waited += 100 * time.Millisecond {
 			time.Sleep(100 * time.Millisecond)
-			if len(pidsOf(exe)) == 0 {
-				return true
+			pids, err := pidsOf(exe)
+			if err != nil {
+				return false, err
+			}
+			if len(pids) == 0 {
+				return true, nil
 			}
 		}
-		return false
+		return false, nil
 	}
-	if !signal(syscall.SIGTERM) || gone(3*time.Second) {
+	some, err := signal(syscall.SIGTERM)
+	if err != nil {
+		return fmt.Errorf("cannot tell what runs: %w", err)
+	}
+	if !some {
 		return nil
 	}
-	signal(syscall.SIGKILL)
-	if gone(5 * time.Second) {
+	if ok, err := gone(3 * time.Second); err != nil {
+		return fmt.Errorf("cannot tell what runs: %w", err)
+	} else if ok {
+		return nil
+	}
+	if _, err := signal(syscall.SIGKILL); err != nil {
+		return fmt.Errorf("cannot tell what runs: %w", err)
+	}
+	if ok, err := gone(5 * time.Second); err != nil {
+		return fmt.Errorf("cannot tell what runs: %w", err)
+	} else if ok {
 		return nil
 	}
 	return errors.New("the new version does not end")
@@ -97,12 +118,18 @@ func stopApp(app string) error {
 // pidsOf lists the processes whose program is exe, the path compared as it
 // is (pgrep and pkill would read it as a pattern: a folder named with
 // parentheses or a dot would not, or would wrongly, match).
-func pidsOf(exe string) []int {
-	out, err := exec.Command("/bin/ps", "-axww", "-o", "pid=,comm=").Output()
+func pidsOf(exe string) ([]int, error) {
+	out, err := listProcesses()
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return matchPIDs(string(out), exe, os.Getpid())
+	return matchPIDs(out, exe, os.Getpid()), nil
+}
+
+// listProcesses is ps, one "pid program" a line; tests make it fail.
+var listProcesses = func() (string, error) {
+	out, err := exec.Command("/bin/ps", "-axww", "-o", "pid=,comm=").Output()
+	return string(out), err
 }
 
 // canRenameIn says whether this process may rename the entry app of dir and

@@ -265,6 +265,10 @@ func (p *program) ready() {
 	if err := p.app.Updates.AcknowledgeStart(); err != nil {
 		log.Println("update: acknowledge start:", err)
 	}
+	// A macOS update cut short between its swap and that word: settled now.
+	if err := p.app.Updates.RecoverBundleSwap(); err != nil {
+		log.Println("update: recover bundle swap:", err)
+	}
 	// Started by an update that quit Klip while the user was away: the user
 	// is not there to see a window, and should find Klip as they left it.
 	if !p.app.Updates.QuietRelaunch() {

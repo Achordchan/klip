@@ -3,6 +3,7 @@ package update
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -168,7 +169,23 @@ func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
 		_ = os.RemoveAll(beside)
 		return failUnchanged(fmt.Errorf("the new bundle is not whole: %w", err))
 	}
+	// The swap is written down before it is made: a stop between it and the
+	// word of the new version (a crash, a power cut) leaves the record, and
+	// the next start of Klip settles it (Coordinator.RecoverBundleSwap).
+	journal := bundleJournalPath(p)
+	if journal != "" {
+		if err := writeJSON(journal, bundleJournal{Target: target, Old: beside, Version: p.Version}); err != nil {
+			_ = os.RemoveAll(beside)
+			return failUnchanged(fmt.Errorf("record the swap: %w", err))
+		}
+	}
+	settled := func() {
+		if journal != "" {
+			_ = os.Remove(journal)
+		}
+	}
 	if err := h.Swap(beside, target); err != nil {
+		settled()
 		_ = os.RemoveAll(beside)
 		return failUnchanged(fmt.Errorf("swap: %w", err))
 	}
@@ -197,6 +214,7 @@ func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
 			h.Alert("Klip 更新失败", "新版本没有响应，也无法结束（"+stillRuns.Error()+"），没能换回旧版本（"+serr.Error()+"）。"+byHand+"\n日志："+p.LogPath)
 			return lerr
 		}
+		settled()
 		_ = os.RemoveAll(beside)
 		report(lerr, true)
 		h.Alert("Klip 更新失败", "新版本没有响应，也无法结束（"+stillRuns.Error()+"）。已换回旧版本，请在活动监视器里结束 Klip 后重新打开。"+byHand+"\n日志："+p.LogPath)
@@ -210,6 +228,7 @@ func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
 			h.Alert("Klip 更新失败", "新版本无法启动："+lerr.Error()+"\n\n也没能换回旧版本（"+serr.Error()+"），旧版本在 "+beside+"。"+byHand+"\n日志："+p.LogPath)
 			return lerr
 		}
+		settled()
 		_ = os.RemoveAll(beside) // the new one, which does not start
 		report(lerr, true)
 		h.Alert("Klip 更新失败", "新版本无法启动："+lerr.Error()+"\n\n已恢复旧版本。"+byHand+"\n日志："+p.LogPath)
@@ -218,7 +237,74 @@ func runBundlePlan(p Plan, h Hooks, lg logger, report func(error, bool)) error {
 	}
 	lg.say("new program started")
 	keepOldBundle(beside, p.BackupDir, h, lg)
+	settled()
 	return nil
+}
+
+// bundleJournal is a swap made and not yet settled: the new version at
+// Target, the old one at Old.
+type bundleJournal struct {
+	Target  string `json:"target"`
+	Old     string `json:"old"`
+	Version string `json:"version"`
+}
+
+// bundleJournalPath is where a plan records its swap: beside its result, in
+// the updates folder. Empty without one (tests that do not care).
+func bundleJournalPath(p Plan) string {
+	if p.ResultPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(p.ResultPath), "bundle-swap.json")
+}
+
+// RecoverBundleSwap settles a swap that a helper made and could not see
+// through (it crashed, the machine stopped before the new version said it
+// started). It runs at the start of Klip, so the version that runs is the
+// answer: the new one runs, and the swap stands, its old bundle going to the
+// backups; the old one runs (the swap was undone, or never made), and what
+// the record names beside the program is a leftover. A helper at work holds
+// the lock and settles its own: nothing is done then.
+//
+// What it cannot do: a new version that never starts runs nothing to put the
+// old one back. The old bundle then stays where the record says (in the
+// helper's log too), hidden beside the program, until Klip is installed again.
+func (c *Coordinator) RecoverBundleSwap() error {
+	path := filepath.Join(c.Root, "bundle-swap.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var j bundleJournal
+	if json.Unmarshal(b, &j) != nil {
+		_ = os.Remove(path)
+		return nil
+	}
+	app, ok := AppBundle(c.Exe)
+	if !ok || filepath.Clean(app) != filepath.Clean(j.Target) {
+		return nil // another installation's
+	}
+	release, err := holdUpdateExclusion(filepath.Dir(j.Target))
+	if err != nil {
+		return nil // a helper is at work
+	}
+	defer release()
+	old := filepath.Clean(j.Old)
+	if filepath.Dir(old) != filepath.Dir(filepath.Clean(j.Target)) || !strings.HasPrefix(filepath.Base(old), ".Klip-update-") {
+		_ = os.Remove(path) // names nothing of ours
+		return nil
+	}
+	lg := logger{filepath.Join(c.Root, "last_light_update.log"), c.now}
+	if NormalizeVersion(c.Client.Current) == NormalizeVersion(j.Version) {
+		lg.say("recovery: " + j.Version + " runs; the swap stands")
+		if checkBundleDir(old) == nil {
+			keepOldBundle(old, filepath.Join(c.Root, "backups", j.Version+"-"+c.now().Format("20060102-150405")), Hooks{}.fill(), lg)
+		}
+	} else {
+		lg.say("recovery: " + c.Client.Current + " runs, not " + j.Version + "; " + old + " is a leftover")
+		_ = os.RemoveAll(old)
+	}
+	return os.Remove(path)
 }
 
 // keepOldBundle moves the old bundle into the backup of this update
