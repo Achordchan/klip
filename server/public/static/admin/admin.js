@@ -430,7 +430,8 @@ async function resetPassword() {
   }
   await withBusy($("resetPasswordButton"), async () => {
     await api("/admin/user/reset-password", { emailOrUserId: user.id, newPassword });
-    $("resetPassword").value = "";
+    // 请求期间换了用户或改了输入，就别清掉别人正在填的密码。
+    if (state.selectedId === user.id && $("resetPassword").value === newPassword) $("resetPassword").value = "";
     toast("密码已重置，这个用户的设备需要重新登录");
   });
 }
@@ -708,16 +709,19 @@ function bindEvents() {
   on("accountForm", "submit", updateAccount);
   on("loginForm", "submit", login);
 
-  on("refreshButton", "click", async () => {
-    const button = $("refreshButton");
-    if (button.classList.contains("spinning")) return;
-    button.classList.add("spinning");
+  // 两页各有一个刷新按钮，都刷新全部列表，转圈状态同步。
+  const refreshButtons = () => [$("refreshButton"), $("refreshCardsButton")];
+  const refresh = async () => {
+    if (refreshButtons().some((b) => b.classList.contains("spinning"))) return;
+    refreshButtons().forEach((b) => b.classList.add("spinning"));
     try {
       await Promise.all([loadUsers(), loadCards()]);
     } finally {
-      button.classList.remove("spinning");
+      refreshButtons().forEach((b) => b.classList.remove("spinning"));
     }
-  });
+  };
+  on("refreshButton", "click", refresh);
+  on("refreshCardsButton", "click", refresh);
 
   $("userSearch").addEventListener("input", (event) => {
     state.search = event.target.value;
