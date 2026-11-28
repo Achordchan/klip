@@ -699,6 +699,9 @@ async function mutateTier(row, button, body, message) {
   if (state.tierPending) return;
   state.tierPending = true;
   lockTierButtons(true);
+  // 提交的这一行在请求期间不能再改：成功后它会按服务端的值重画，期间的输入会丢。
+  const fields = [...row.querySelectorAll("input, .unit-toggle button")];
+  fields.forEach((el) => { el.disabled = true; });
   try {
     await withBusy(button, async () => {
       const data = await api("/admin/tiers", body);
@@ -714,6 +717,7 @@ async function mutateTier(row, button, body, message) {
       syncInBackground(loadUsers);
     });
   } finally {
+    fields.forEach((el) => { el.disabled = false; }); // 失败时这一行还在，恢复可改
     state.tierPending = false;
     lockTierButtons(false);
   }
