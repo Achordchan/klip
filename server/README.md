@@ -144,7 +144,7 @@ curl -X POST https://klip.achord.cn/admin/user/reset-storage \
 
 ## 密码哈希的限制
 
-密码用 PBKDF2-SHA512、100000 次迭代存储（ASP.NET Core Identity v3 格式）。Workers 运行时的 PBKDF2 单次最多只能算 100000 次迭代，所以迭代次数更高的哈希在这里无法验证，会被当作密码错误。目前库里的哈希都是这个后端自己按 100000 次生成的，不受影响。将来如果从别处导入账号，迭代次数更高的用户需要走“找回密码”，或者由管理员在后台重置密码（`POST /admin/user/reset-password`）。
+密码用 PBKDF2-SHA512、100000 次迭代存储（ASP.NET Core Identity v3 格式）。Workers 运行时的 PBKDF2 单次最多只能算 100000 次迭代，所以迭代次数更高的哈希在这里无法验证，会被当作密码错误。旧服务器的两种哈希格式（v3，以及更早的 v2：PBKDF2-SHA1、1000 次）都能验证。旧服务器生成的都是 100000 次，不受影响；迁移脚本导入前会逐个检查，万一有迭代次数更高的，导入时会列出这些用户，他们需要走“找回密码”，或者由管理员在后台重置密码（`POST /admin/user/reset-password`）。
 
 ## 日常
 
@@ -169,6 +169,10 @@ npx wrangler dev --var ADMIN_KEY:dev-key --var AUTH_SIGNING_KEY:dev-signing-key-
 ```bash
 cd ../app && KLIP_TEST_SERVER=1 go test ./...
 ```
+
+## 从旧服务器迁移
+
+旧服务器 `nas-agent-py` 的账号和每个用户的当前快照，用 `tools/migrate_nas_to_cf.py` 通过后台的导入接口迁过来：`POST /admin/import/accounts`、`PUT /admin/import/users/{id}/blobs/{sha256}`、`PUT /admin/import/users/{id}/snapshot`。快照保留原来的版本号，所以客户端切过来后什么都不用传。完整方案和切换步骤见 [`docs/migrate-sync-to-cf.md`](../docs/migrate-sync-to-cf.md)。
 
 ## 免费额度要留意的地方
 

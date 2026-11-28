@@ -617,6 +617,49 @@ const adminResetStorage: Handler = async (req, env) => {
   return json({ success: true, userId: user.id, email: user.email, removedObjects: r.removedObjects });
 };
 
+// ---- 从旧服务器迁移（tools/migrate_nas_to_cf.py） ----
+
+/** 账号表：用户、刷新令牌、卡密、订阅，原样写进 D1（见 db.importAccounts）。 */
+const adminImportAccounts: Handler = async (req, env) => {
+  await requireAdmin(req, env);
+  const p = await readJson(req);
+  if (!p) return errorJson(400, "invalid json");
+  return json({ success: true, ...(await db.importAccounts(env, p as db.ImportAccounts)) });
+};
+
+/** 导入的数据属于已经导入的用户：先导账号，再导它的 blob 和快照。 */
+async function importTarget(req: Request, env: Env, raw: string): Promise<db.UserRow | Response> {
+  await requireAdmin(req, env);
+  let id: string;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    return errorJson(400, "invalid user id");
+  }
+  return (await db.getUserById(env, id)) ?? errorJson(404, "user not found; import the accounts first");
+}
+
+function forwardImport(req: Request, env: Env, userId: string, path: string): Promise<Response> {
+  const headers = new Headers({ "x-klip-user": userId });
+  for (const [k, v] of req.headers) if (k === "content-encoding" || k.startsWith("x-klip-import-")) headers.set(k, v);
+  return userStub(env, userId).fetch(new Request(`https://user-store${path}`, { method: "PUT", headers, body: req.body }));
+}
+
+const adminImportBlob: Handler = async (req, env, _ctx, [rawUser, rawSha]) => {
+  const user = await importTarget(req, env, rawUser);
+  if (user instanceof Response) return user;
+  const sha = normalizeBlobSha256(rawSha);
+  if (!sha) return errorJson(400, "invalid blob hash");
+  return forwardImport(req, env, user.id, `/import/blobs/${sha}`);
+};
+
+/** 当前快照，带原版本号、更新时间和 sha256（请求头 x-klip-import-*，见 UserStore.importSnapshot）。 */
+const adminImportSnapshot: Handler = async (req, env, _ctx, [rawUser]) => {
+  const user = await importTarget(req, env, rawUser);
+  if (user instanceof Response) return user;
+  return forwardImport(req, env, user.id, "/import/snapshot");
+};
+
 // ---- 套餐 ----
 
 const adminTiers: Handler = async (req, env) => {
@@ -681,6 +724,9 @@ const ROUTES: Array<[string, RegExp, Handler]> = [
   ["POST", /^\/admin\/account$/, adminUpdateAccount],
   ["GET", /^\/admin\/tiers$/, adminTiers],
   ["POST", /^\/admin\/tiers$/, adminUpdateTier],
+  ["POST", /^\/admin\/import\/accounts$/, adminImportAccounts],
+  ["PUT", /^\/admin\/import\/users\/([^/]+)\/blobs\/([^/]+)$/, adminImportBlob],
+  ["PUT", /^\/admin\/import\/users\/([^/]+)\/snapshot$/, adminImportSnapshot],
 ];
 
 export default {

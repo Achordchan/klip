@@ -2,6 +2,7 @@
 
 import type { Env, TierPolicies, TierPolicy } from "./env";
 import { DEFAULT_TIERS, getTierPolicy, normalizeTierName, tierKey } from "./env";
+import { passwordHashSupported } from "./crypto";
 import { DAY_MS, PASSWORD_CODE_DIGITS, PASSWORD_CODE_MAX_ATTEMPTS, PASSWORD_CODE_RESEND_COOLDOWN_SECONDS, PASSWORD_CODE_TTL_MINUTES, newId, normalizeEmail, nowIso, parseUtc, sha256Hex } from "./util";
 
 export interface UserRow {
@@ -403,4 +404,110 @@ export async function replaceAdminAccount(
   ).bind(epoch, generation);
   const [result] = await env.DB.batch([write, policy]);
   return result.meta.changes === 1;
+}
+
+// ---- 从旧服务器迁移账号（后台的导入接口） ----
+
+export interface ImportAccounts {
+  users?: Array<Record<string, unknown>>;
+  refreshTokens?: Array<Record<string, unknown>>;
+  cards?: Array<Record<string, unknown>>;
+  subscriptions?: Array<Record<string, unknown>>;
+}
+
+export interface ImportCount {
+  inserted: number;
+  skipped: number; // 已经在了（同一个主键或邮箱）
+  invalid: number;
+  /** 只有 users 有：密码哈希在这里验证不了的用户（邮箱）。照样导入，导入后要找回密码或由管理员重置。 */
+  passwordResetNeeded?: string[];
+}
+
+/** 时间统一成本服务的写法（toISOString）：D1 里的过期时间按字符串比较，旧服务器写的是 Python 的 isoformat。 */
+function importTime(value: unknown, optional: boolean): string | null | undefined {
+  if (value === null || value === undefined || value === "") return optional ? null : undefined;
+  if (typeof value !== "string") return undefined;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : new Date(ms).toISOString();
+}
+
+function importText(value: unknown, max: number): string | undefined {
+  return typeof value === "string" && value.trim() !== "" && value.length <= max ? value.trim() : undefined;
+}
+
+/**
+ * 把旧服务器的账号表原样写进 D1：用户（原 id、原密码哈希）、刷新令牌（原哈希）、卡密、订阅。
+ * 一律 INSERT OR IGNORE，重复导入不改已有的行；格式不对的行不写，计入 invalid。验证码不迁。
+ */
+export async function importAccounts(env: Env, p: ImportAccounts): Promise<Record<keyof ImportAccounts, ImportCount>> {
+  const out = {} as Record<keyof ImportAccounts, ImportCount>;
+  const run = async (name: keyof ImportAccounts, rows: Array<Record<string, unknown>> | undefined, make: (r: Record<string, unknown>) => D1PreparedStatement | null) => {
+    const count: ImportCount = { inserted: 0, skipped: 0, invalid: 0 };
+    const statements: D1PreparedStatement[] = [];
+    for (const r of rows ?? []) {
+      const s = r && typeof r === "object" ? make(r) : null;
+      if (s) statements.push(s);
+      else count.invalid++;
+    }
+    for (let i = 0; i < statements.length; i += 50) {
+      for (const result of await env.DB.batch(statements.slice(i, i + 50))) {
+        if ((result.meta?.changes ?? 0) > 0) count.inserted++;
+        else count.skipped++;
+      }
+    }
+    out[name] = count;
+  };
+  const resetNeeded: string[] = [];
+  await run("users", p.users, (r) => {
+    const id = importText(r.id, 128);
+    const email = importText(r.email, 320)?.toLowerCase();
+    const hash = importText(r.password_hash, 1024);
+    const tier = r.tier === null || r.tier === undefined || r.tier === "" ? null : importText(r.tier, 64);
+    const created = importTime(r.created_at, false);
+    const updated = importTime(r.updated_at, false);
+    if (!id || !email || !hash || tier === undefined || !created || !updated) return null;
+    if (!passwordHashSupported(hash)) resetNeeded.push(email);
+    return env.DB.prepare("INSERT OR IGNORE INTO users (id,email,password_hash,tier,storage_bytes,created_at,updated_at) VALUES (?,?,?,?,0,?,?)").bind(
+      id,
+      email,
+      hash,
+      tier,
+      created,
+      updated,
+    );
+  });
+  if (out.users) out.users.passwordResetNeeded = resetNeeded;
+  await run("refreshTokens", p.refreshTokens, (r) => {
+    const hash = typeof r.token_hash === "string" && /^[0-9a-f]{64}$/.test(r.token_hash) ? r.token_hash : undefined;
+    const user = importText(r.user_id, 128);
+    const expires = importTime(r.expires_at, false);
+    const created = importTime(r.created_at, false);
+    const revoked = importTime(r.revoked_at, true);
+    if (!hash || !user || !expires || !created || revoked === undefined) return null;
+    return env.DB.prepare("INSERT OR IGNORE INTO refresh_tokens (token_hash,user_id,expires_at,created_at,revoked_at) VALUES (?,?,?,?,?)").bind(
+      hash,
+      user,
+      expires,
+      created,
+      revoked,
+    );
+  });
+  await run("cards", p.cards, (r) => {
+    const code = importText(r.code, 128);
+    const days = typeof r.duration_days === "number" && Number.isInteger(r.duration_days) && r.duration_days > 0 ? r.duration_days : undefined;
+    const created = importTime(r.created_at, false);
+    const used = importTime(r.used_at, true);
+    const usedBy = r.used_by === null || r.used_by === undefined || r.used_by === "" ? null : importText(r.used_by, 128);
+    if (!code || !days || !created || used === undefined || usedBy === undefined) return null;
+    return env.DB.prepare("INSERT OR IGNORE INTO cards (code,duration_days,created_at,used_at,used_by) VALUES (?,?,?,?,?)").bind(code, days, created, used, usedBy);
+  });
+  await run("subscriptions", p.subscriptions, (r) => {
+    const user = importText(r.user_id, 128);
+    const expires = importTime(r.expires_at, false);
+    const created = importTime(r.created_at, false);
+    const updated = importTime(r.updated_at, false);
+    if (!user || !expires || !created || !updated) return null;
+    return env.DB.prepare("INSERT OR IGNORE INTO subscriptions (user_id,expires_at,created_at,updated_at) VALUES (?,?,?,?)").bind(user, expires, created, updated);
+  });
+  return out;
 }
