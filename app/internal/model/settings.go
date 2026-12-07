@@ -7,9 +7,10 @@ import (
 	"strings"
 )
 
-// OfficialSyncBaseUrl is ServerDefaults.OfficialSyncBaseUrl. The server keeps
-// its old name: it is a live address.
-const OfficialSyncBaseUrl = "https://maccy.baymaxgroup.com"
+// OfficialSyncBaseUrl is the sync server, on Cloudflare since 1.0.15. Until
+// then it was ServerDefaults.OfficialSyncBaseUrl, https://maccy.baymaxgroup.com,
+// which was given up with its accounts and data, not moved over.
+const OfficialSyncBaseUrl = "https://klip.achord.cn"
 
 // Settings is AppSettings. Names and order are those of the C# class.
 // Properties this version does not know are kept in Extra and written back,
@@ -159,6 +160,28 @@ func (s Settings) Marshal() ([]byte, error) {
 	}
 	b.WriteByte('}')
 	return b.Bytes(), nil
+}
+
+// LeaveOtherServer forgets the login and the sync state of settings written
+// for another sync server than the official one (the one before 1.0.15, or an
+// address an old C# client let the user type): its tokens are that server's,
+// and its record of the last snapshot is of that server's data. Kept, the
+// record would make an empty account on this server look like a newer
+// remote, and a device would replace its history with another's instead of
+// merging. The user signs in again; the history stays and merges with what
+// the account has. It says whether it changed anything.
+func (s *Settings) LeaveOtherServer() bool {
+	cur := strings.TrimRight(strings.TrimSpace(s.NasAgentBaseUrl), "/")
+	if strings.EqualFold(cur, strings.TrimRight(OfficialSyncBaseUrl, "/")) {
+		return false
+	}
+	s.AuthAccessToken, s.AuthRefreshToken, s.AuthIdToken = nil, nil, nil
+	s.AuthExpiresAtUnixMs = 0
+	s.AuthUserEmail = nil
+	s.SyncLastLocalFingerprint, s.SyncLastRemoteVersion = nil, nil
+	s.SyncLastRemoteUpdatedAt, s.SyncLastRemoteSha256 = nil, nil
+	s.NasAgentBaseUrl = OfficialSyncBaseUrl
+	return true
 }
 
 // MigrateLegacySyncBaseUrl is AppSettingsService.MigrateLegacySyncBaseUrl:
