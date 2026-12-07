@@ -1152,3 +1152,49 @@ func TestHoverWithThePointer(t *testing.T) {
 		t.Fatalf("not closed after the grace: hid=%d", r.ho.hid)
 	}
 }
+
+// A toast put up before the window was ever shown (a sync at start) is gone
+// once it is shown, its time being up.
+func TestToastBeforeTheViewGoes(t *testing.T) {
+	h := history.NewService(paths.Layout{Root: t.TempDir()})
+	m := New(h, &fakeHost{})
+	now := time.Date(2026, 5, 30, 18, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	m.ShowToast("请先登录")
+	now = now.Add(2 * toastFor)
+	tt := ui.NewTester(m.View, w, hgt)
+	m.Opened()
+	tt.Frame()
+	if tt.HasText("请先登录") {
+		t.Fatal("an old toast shows")
+	}
+}
+
+// With the pointer still, the list scrolled under it: the preview that opens
+// is that of the row under the pointer now.
+func TestHoverFollowsTheListScrolledUnderAStillPointer(t *testing.T) {
+	var texts []string
+	for i := range 60 {
+		texts = append(texts, fmt.Sprintf("entry %03d", i))
+	}
+	r := newRig(t, texts...)
+	r.tt.Frame()
+	b, _ := r.tt.Find("entry 002")
+	p := ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+	r.tt.MoveTo(p)
+	r.tt.Advance(previewShowDelay / 2)
+	r.tt.Scroll(p, 0, 300)
+	r.tt.Frame()
+	r.tt.Advance(2 * previewShowDelay)
+	if len(r.ho.previewed) == 0 {
+		t.Fatal("no preview")
+	}
+	got := r.ho.previewed[len(r.ho.previewed)-1]
+	if got == "entry 002" {
+		t.Fatalf("the preview is of the row scrolled away: %v", r.ho.previewed)
+	}
+	under, ok := r.tt.Find(got)
+	if !ok || p.Y < under.Y || p.Y > under.Y+under.H {
+		t.Fatalf("the preview %q is not of the row under the pointer (%v %+v)", got, ok, under)
+	}
+}

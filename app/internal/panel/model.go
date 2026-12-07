@@ -154,6 +154,7 @@ type Model struct {
 
 	toast       string
 	toastCancel func()
+	toastUntil  time.Time // when the toast goes, should its timer not run
 
 	// hover preview
 	hoverID    string
@@ -310,7 +311,7 @@ func (m *Model) Closed() {
 // ShowToast shows a short message at the bottom of the window. On the
 // window's thread.
 func (m *Model) ShowToast(msg string) {
-	m.toast = msg
+	m.toast, m.toastUntil = msg, m.now().Add(toastFor)
 	if m.toastCancel != nil {
 		m.toastCancel()
 	}
@@ -342,6 +343,10 @@ func (m *Model) Reset() {
 // thread.
 func (m *Model) Opened() {
 	m.dlg, m.closed = nil, false
+	// A toast put up before the view was made has no timer: it goes here.
+	if m.toast != "" && !m.now().Before(m.toastUntil) {
+		m.toast = ""
+	}
 	// The rows may be those of before the window was hidden; an item copied
 	// since is the first one now, and the one chosen must be that.
 	m.refresh()
