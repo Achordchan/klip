@@ -47,7 +47,7 @@ func Backdrop(background s.Color) s.Color {
 
 // Button is the button of the windows of Klip, with the padding and text
 // size the window asks for.
-func Button(label string, padV, padH, font float32) ui.Element {
+func Button[V ui.StringValue](label V, padV, padH, font float32) ui.Element {
 	return ui.ButtonBase().Style(
 		s.Padding(padV, padH), s.Radius(6), s.BorderWidth(1), s.BorderColor(Colors.Border),
 		s.Background(Colors.Control),
@@ -60,12 +60,12 @@ func Button(label string, padV, padH, font float32) ui.Element {
 
 // PrimaryButton is the button of the main action of a window or a dialog
 // (保存, 确定, 立即更新): the blue of the palette, the size of Button.
-func PrimaryButton(label string) ui.Element {
+func PrimaryButton[V ui.StringValue](label V) ui.Element {
 	return filledButton(label, primary)
 }
 
 // DangerButton is PrimaryButton for an action that destroys (清空).
-func DangerButton(label string) ui.Element {
+func DangerButton[V ui.StringValue](label V) ui.Element {
 	return filledButton(label, danger)
 }
 
@@ -78,7 +78,7 @@ var (
 	filledText = s.Of(s.FontSize(FontBody), s.FontWeight(s.Semibold), s.TextColor(s.RGB(255, 255, 255)), s.SingleLine(true))
 )
 
-func filledButton(label string, look s.Attr) ui.Element {
+func filledButton[V ui.StringValue](label V, look s.Attr) ui.Element {
 	return ui.ButtonBase().Label(label).Style(look).Children(func() {
 		ui.Text(label).Style(filledText)
 	})

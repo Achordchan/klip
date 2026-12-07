@@ -75,10 +75,27 @@ func newRig(t *testing.T, current string, rel update.Release) *rig {
 	r.m = New(r.co, r.h)
 	r.m.Go = func(f func()) { r.wg.Add(1); go func() { defer r.wg.Done(); f() }() }
 	r.tt = ui.NewTester(r.m.View, 460, 380)
+	t.Cleanup(func() { checkClean(t, r.tt) })
 	return r
 }
 
-func (r *rig) wait() { r.wg.Wait(); r.tt.Frame() }
+// refresh is the program hearing that the state changed (the Manager's Sync).
+func (r *rig) refresh() { r.m.Refresh(); r.tt.Frame() }
+
+func (r *rig) wait() { r.wg.Wait(); r.refresh() }
+
+func checkClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if u := tt.StaticEffects(); len(u) > 0 {
+		t.Errorf("static effects: %v", u)
+	}
+	if u := tt.OwnedWrites(); len(u) > 0 {
+		t.Errorf("owned writes: %v", u)
+	}
+}
 
 func (r *rig) click(s string) {
 	r.t.Helper()
@@ -102,7 +119,7 @@ func TestManualCheckUpToDate(t *testing.T) {
 
 func TestCheckWindowText(t *testing.T) {
 	r := newRig(t, "1.0.10", update.Release{Version: "1.0.11"})
-	cu := ui.NewTester(r.m.ViewCheck, Sizes[Check][0], Sizes[Check][1])
+	cu := ui.NewTester(r.m.ViewCheck, float32(Sizes[Check][0]), float32(Sizes[Check][1]))
 	for _, s := range []string{"检查更新中", "正在连接更新服务器，请稍候..."} {
 		if !cu.HasText(s) {
 			t.Fatalf("missing %q: %q", s, cu.Texts())
@@ -180,7 +197,7 @@ func TestButtonStartsTheDownloadAtOnce(t *testing.T) {
 	for r.co.State().Read < 12 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	r.tt.Frame()
+	r.refresh()
 	if r.m.Kind() != Progress || r.m.Title(Progress) != "正在下载更新" || !r.tt.HasText("正在下载...") || !r.tt.HasText("12 B / 24 B") {
 		t.Fatalf("%v: %q", r.m.Kind(), r.tt.Texts())
 	}
@@ -241,11 +258,11 @@ func TestPromptFitsItsWindow(t *testing.T) {
 		r.m.CheckNow()
 		r.wait()
 		w, h := Sizes[Prompt][0], Sizes[Prompt][1]
-		tt := ui.NewTester(r.m.ViewPrompt, w, h)
+		tt := ui.NewTester(r.m.ViewPrompt, float32(w), float32(h))
 		tt.Frame()
 		label, ok1 := tt.Find("更新内容：")
 		// A button the window cuts off shows only part of its height.
-		whole := ui.NewTester(r.m.ViewPrompt, w, h+400)
+		whole := ui.NewTester(r.m.ViewPrompt, float32(w), float32(h+400))
 		whole.Frame()
 		for _, b := range []string{"稍后", "取消", "立即更新"} {
 			r, ok := tt.Find(b)
@@ -268,9 +285,9 @@ func TestLatestVersionMessageButtonFitsContentArea(t *testing.T) {
 		t.Fatalf("expected message, got %v", r.m.Kind())
 	}
 	w, h := Sizes[Message][0], Sizes[Message][1]
-	tt := ui.NewTester(r.m.ViewMessage, w, h)
+	tt := ui.NewTester(r.m.ViewMessage, float32(w), float32(h))
 	tt.Frame()
-	full := ui.NewTester(r.m.ViewMessage, w, h+400)
+	full := ui.NewTester(r.m.ViewMessage, float32(w), float32(h+400))
 	full.Frame()
 	button, ok := tt.Find("确定")
 	expected, fullOK := full.Find("确定")
