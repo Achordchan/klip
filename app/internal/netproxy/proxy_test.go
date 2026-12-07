@@ -52,19 +52,23 @@ func TestParseServer(t *testing.T) {
 }
 
 func TestBypassed(t *testing.T) {
-	list := "localhost;127.*;10.*;*.corp.example.com;intranet;<local>;api.test:8443;<-loopback>;[fd00::1]:8443;[fd00::2];fd00::3"
+	list := "localhost;127.*;10.*;*.corp.example.com;intranet;<local>;api.test:8443;<-loopback>;[fd00::1]:8443;[fd00::2];fd00::3;http://plain.example.com;HTTPS://secure.example.com:8443"
 	for _, c := range []struct {
 		u    string
 		want bool
 	}{
 		{"https://github.com/", false},
 		{"https://10.1.2.3/", true},
-		{"https://[fd00::1]:8443/", true},  // IPv6 with its port
-		{"https://[fd00::1]/", false},      // another port
-		{"http://[fd00::1]:8443/", true},   // the port given
-		{"https://[FD00::2]:9/", true},     // IPv6 in brackets, any port
-		{"https://[fd00::3]/", true},       // IPv6 bare
-		{"https://[fd00::4]:8443/", false}, // another address
+		{"http://plain.example.com/", true},        // the rule's scheme
+		{"https://plain.example.com/", false},      // another scheme
+		{"https://secure.example.com:8443/", true}, // scheme, host and port
+		{"http://secure.example.com:8443/", false}, // another scheme
+		{"https://[fd00::1]:8443/", true},          // IPv6 with its port
+		{"https://[fd00::1]/", false},              // another port
+		{"http://[fd00::1]:8443/", true},           // the port given
+		{"https://[FD00::2]:9/", true},             // IPv6 in brackets, any port
+		{"https://[fd00::3]/", true},               // IPv6 bare
+		{"https://[fd00::4]:8443/", false},         // another address
 		{"https://build.corp.example.com/x", true},
 		{"https://corp.example.com/", false},
 		{"http://intranet/", true},

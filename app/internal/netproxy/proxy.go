@@ -476,7 +476,11 @@ func bypassed(list string, u *url.URL) bool {
 		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
 	}
 	for _, p := range strings.FieldsFunc(strings.ToLower(list), func(r rune) bool { return r == ';' || r == ',' || r == ' ' || r == '\t' }) {
-		if _, rest, ok := strings.Cut(p, "://"); ok {
+		// A rule with a scheme ("http://host") holds for that scheme only.
+		if sch, rest, ok := strings.Cut(p, "://"); ok {
+			if sch != strings.ToLower(u.Scheme) {
+				continue
+			}
 			p = rest
 		}
 		switch {
