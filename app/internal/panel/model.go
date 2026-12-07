@@ -114,6 +114,10 @@ type Model struct {
 	input  ui.Handle
 	dirty  atomic.Bool
 	last   string // query the rows were built for
+	// rowsMark is the thumbs.Mark taken before the rows were read from the
+	// history: a thumbnail asked for by a row is not kept if its picture
+	// was deleted since.
+	rowsMark uint64
 
 	dlg      *dialog
 	noteHand ui.Handle
@@ -221,6 +225,7 @@ func (m *Model) refresh() {
 	if cur := m.rows(); m.chosen >= 0 && m.chosen < len(cur) && m.last == m.query {
 		keep = cur[m.chosen].ID
 	}
+	m.rowsMark = thumbs.Mark()
 	m.all = Filter(m.History.Items(), m.query)
 	m.fav = Pinned(m.all)
 	m.last = m.query
@@ -420,8 +425,9 @@ const (
 var thumbSlowWorkers = min(3, max(1, runtime.NumCPU()/2))
 
 // get returns the thumbnail, or nil while it is being made (the window is
-// redrawn when it is ready) or when the picture cannot be read.
-func (t *thumbCache) get(path string, redraw func()) *ui.Bitmap {
+// redrawn when it is ready) or when the picture cannot be read. mark is the
+// thumbs.Mark taken before path was read from the history.
+func (t *thumbCache) get(path string, mark uint64, redraw func()) *ui.Bitmap {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if bm, ok := t.items[path]; ok {
@@ -445,8 +451,7 @@ func (t *thumbCache) get(path string, redraw func()) *ui.Bitmap {
 	if t.pending == nil {
 		t.pending = map[string]uint64{}
 	}
-	// path is that of a row being drawn: an item of the history now
-	t.pending[path] = thumbs.Mark()
+	t.pending[path] = mark
 	t.quick = append(t.quick, path)
 	if t.quickN < thumbQuickWorkers {
 		t.quickN++

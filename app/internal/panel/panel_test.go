@@ -694,7 +694,7 @@ func TestThumbnailsAreSmallAndMadeInTheBackground(t *testing.T) {
 	}
 	done := make(chan struct{}, 1)
 	var c thumbCache
-	if c.get(path, func() { done <- struct{}{} }) != nil {
+	if c.get(path, thumbs.Mark(), func() { done <- struct{}{} }) != nil {
 		t.Fatal("the first look must not wait for the picture")
 	}
 	select {
@@ -702,7 +702,7 @@ func TestThumbnailsAreSmallAndMadeInTheBackground(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the thumbnail was never made")
 	}
-	bm := c.get(path, nil)
+	bm := c.get(path, thumbs.Mark(), nil)
 	if bm == nil {
 		t.Fatal("no thumbnail")
 	}
@@ -723,13 +723,13 @@ func TestThumbnailsAreKeptOnDiskForTheNextTime(t *testing.T) {
 	}
 	wait := func(c *thumbCache) {
 		done := make(chan struct{}, 4)
-		c.get(path, func() { done <- struct{}{} })
+		c.get(path, thumbs.Mark(), func() { done <- struct{}{} })
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
 			t.Fatal("the thumbnail was never made")
 		}
-		if c.get(path, nil) == nil {
+		if c.get(path, thumbs.Mark(), nil) == nil {
 			t.Fatal("no thumbnail")
 		}
 	}
@@ -762,6 +762,31 @@ func TestWarmMakesNoThumbnailOfAPictureDeletedSince(t *testing.T) {
 	}
 	if _, _, _, ok := thumbs.Load(gone, thumbSize); ok {
 		t.Fatal("the deleted picture got a thumbnail back")
+	}
+}
+
+func TestARowReadBeforeADeletionMakesNoThumbnail(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "thumbs")
+	thumbs.SetDir(dir)
+	defer thumbs.SetDir("")
+	path := filepath.Join(t.TempDir(), "pic.png")
+	var b bytes.Buffer
+	_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 300, 200)))
+	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rowsMark := thumbs.Mark() // the rows are read from the history
+	thumbs.Forget(path)       // a sync deletes the item; the file is not Klip's and stays
+	var c thumbCache
+	done := make(chan struct{}, 4)
+	c.get(path, rowsMark, func() { done <- struct{}{} }) // the stale row is drawn
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the thumbnail was never made")
+	}
+	if _, _, _, ok := thumbs.Load(path, thumbSize); ok {
+		t.Fatal("a row read before the deletion kept a thumbnail on disk")
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // ListSide is the size of the thumbnails of the list: twice the 36 points
@@ -200,41 +201,55 @@ func Store(src Source, side int, img *image.RGBA, ow, oh int) {
 }
 
 // publish puts the thumbnail written to tmp in its place, unless its picture
-// was forgotten or changed meanwhile. It holds forgetting off while it looks
-// and renames: a Forget comes either before, and the thumbnail is dropped,
-// or after, and removes it.
+// changed or was forgotten meanwhile. No lock is held while the disk is used
+// (a picture on a network share can take long to answer): it renames first
+// and looks whether the picture was forgotten after, and Forget notes the
+// path before it removes the file. Whichever comes first, a thumbnail of a
+// forgotten picture does not stay; at worst a newer thumbnail of a picture
+// copied again is removed with it, and is made again.
 func publish(src Source, tmp, dst string) bool {
-	gmu.Lock()
-	defer gmu.Unlock()
-	if gone[src.path] > src.mark {
+	if gone(src) {
 		return false
 	}
+	// The pixels are of the picture as Begin found it, and so is the header:
+	// a picture changed after this check makes a thumbnail that Load and
+	// Sweep tell from it. This only saves keeping one known to be stale.
 	now, ok := Begin(src.path, src.mark)
 	if !ok || now.size != src.size || now.mtime != src.mtime {
 		return false
 	}
-	return os.Rename(tmp, dst) == nil
+	if os.Rename(tmp, dst) != nil {
+		return false
+	}
+	if gone(src) {
+		os.Remove(dst)
+	}
+	return true
 }
 
 var (
-	gmu  sync.Mutex
-	gen  uint64            // how many times Forget was called
-	gone map[string]uint64 // the gen of the last Forget of each path
+	gen    atomic.Uint64     // how many times Forget was called
+	goneMu sync.Mutex        // held for map lookups only, never for the disk
+	goneAt map[string]uint64 // the gen of the last Forget of each path
 )
 
-// Mark returns what to pass to Begin: call it before reading which pictures
-// to make thumbnails of. A picture forgotten after it gets no thumbnail made
-// for that reading.
-func Mark() uint64 {
-	gmu.Lock()
-	defer gmu.Unlock()
-	return gen
+// gone tells that src was forgotten after its mark.
+func gone(src Source) bool {
+	goneMu.Lock()
+	defer goneMu.Unlock()
+	return goneAt[src.path] > src.mark
 }
+
+// Mark returns what to pass to Begin: call it before reading which pictures
+// to make thumbnails of (the history). A picture forgotten after it gets no
+// thumbnail made for that reading. It does not wait for anything.
+func Mark() uint64 { return gen.Load() }
 
 // Make shrinks img, the picture of src, and keeps the result as the list's
 // thumbnail of src. Capture calls it with the picture it just saved, so that
-// the list never decodes that file.
-func Make(src string, img image.Image) {
+// the list never decodes that file; mark is the Mark taken before the
+// picture was given to the history.
+func Make(src string, mark uint64, img image.Image) {
 	if !Enabled() || img == nil {
 		return
 	}
@@ -242,7 +257,7 @@ func Make(src string, img image.Image) {
 	if b.Dx()*b.Dy() > maxPixels {
 		return
 	}
-	s, ok := Begin(src, Mark())
+	s, ok := Begin(src, mark)
 	if !ok {
 		return
 	}
@@ -262,13 +277,14 @@ func Forget(src string) {
 	if src == "" {
 		return
 	}
-	gmu.Lock()
-	defer gmu.Unlock()
-	gen++
-	if gone == nil {
-		gone = map[string]uint64{}
+	goneMu.Lock()
+	if goneAt == nil {
+		goneAt = map[string]uint64{}
 	}
-	gone[filepath.Clean(src)] = gen
+	goneAt[filepath.Clean(src)] = gen.Add(1)
+	goneMu.Unlock()
+	// after the path is noted: a publish that renamed before it sees it,
+	// or has its file removed here
 	if d := folder(); d != "" {
 		os.Remove(fileOf(d, src, ListSide)) // the only size kept on disk
 	}

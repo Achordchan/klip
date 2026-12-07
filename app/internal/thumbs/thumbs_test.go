@@ -106,7 +106,7 @@ func TestForgetAndSweepRemoveThumbnailsOfDeletedPictures(t *testing.T) {
 	a, b := filepath.Join(dir, "a.png"), filepath.Join(dir, "b.png")
 	for _, p := range []string{a, b} {
 		writePNG(t, p, image.NewRGBA(image.Rect(0, 0, 50, 50)))
-		Make(p, image.NewRGBA(image.Rect(0, 0, 50, 50)))
+		Make(p, Mark(), image.NewRGBA(image.Rect(0, 0, 50, 50)))
 	}
 	if m, _ := filepath.Glob(filepath.Join(d, "*.kth")); len(m) != 2 {
 		t.Fatalf("made %v", m)
@@ -182,7 +182,7 @@ func TestSweepRemovesThumbnailsThatAreNotWanted(t *testing.T) {
 	a, b := filepath.Join(dir, "a.png"), filepath.Join(dir, "b.png")
 	for _, p := range []string{a, b} {
 		writePNG(t, p, image.NewRGBA(image.Rect(0, 0, 50, 50)))
-		Make(p, image.NewRGBA(image.Rect(0, 0, 50, 50)))
+		Make(p, Mark(), image.NewRGBA(image.Rect(0, 0, 50, 50)))
 	}
 	// b's item is gone from the history; its file is still there
 	Sweep(func(src string) bool { return src == a })
@@ -198,7 +198,7 @@ func TestBrokenThumbnailIsIgnored(t *testing.T) {
 	d := withDir(t)
 	src := filepath.Join(t.TempDir(), "a.png")
 	writePNG(t, src, image.NewRGBA(image.Rect(0, 0, 50, 50)))
-	Make(src, image.NewRGBA(image.Rect(0, 0, 50, 50)))
+	Make(src, Mark(), image.NewRGBA(image.Rect(0, 0, 50, 50)))
 	f := fileOf(d, src, ListSide)
 	data, _ := os.ReadFile(f)
 	os.WriteFile(f, data[:len(data)-10], 0o600)
@@ -211,7 +211,7 @@ func TestDisabledKeepsNothing(t *testing.T) {
 	SetDir("")
 	src := filepath.Join(t.TempDir(), "a.png")
 	writePNG(t, src, image.NewRGBA(image.Rect(0, 0, 50, 50)))
-	Make(src, image.NewRGBA(image.Rect(0, 0, 50, 50)))
+	Make(src, Mark(), image.NewRGBA(image.Rect(0, 0, 50, 50)))
 	if _, _, _, ok := Load(src, ListSide); ok {
 		t.Fatal("kept without a folder")
 	}

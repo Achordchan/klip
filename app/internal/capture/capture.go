@@ -682,7 +682,8 @@ func (s *Service) saveImage(data []byte) (path, hash string, size int64, err err
 	// The list's thumbnail, from the picture in hand: the list then never
 	// decodes this file.
 	if thumbs.Enabled() {
-		go thumbs.Make(path, img)
+		mark := thumbs.Mark() // before the item reaches the history
+		go thumbs.Make(path, mark, img)
 	}
 	return path, hash, int64(len(data)), nil
 }
