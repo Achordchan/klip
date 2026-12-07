@@ -155,7 +155,7 @@ func Export(ctx context.Context, l paths.Layout, snapshotPath string, items []mo
 }
 
 func writeDB(ctx context.Context, l paths.Layout, path string, items []model.Item, s model.Settings, blobs map[string]Blob) error {
-	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
+	db, err := openSnapshot(ctx, path, sqlite.OpenOptions{})
 	if err != nil {
 		return err
 	}
@@ -541,7 +541,7 @@ func read(ctx context.Context, l paths.Layout, stagingRoot, imagesDir, filesDir,
 	if _, err := os.Stat(snapshotPath); err != nil {
 		return ReadResult{}, fmt.Errorf("snapshot not found: %w", err)
 	}
-	db, err := sqlite.Open(ctx, snapshotPath, sqlite.OpenOptions{ReadOnly: true})
+	db, err := openSnapshot(ctx, snapshotPath, sqlite.OpenOptions{ReadOnly: true})
 	if err != nil {
 		return ReadResult{}, err
 	}

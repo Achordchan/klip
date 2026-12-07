@@ -56,7 +56,7 @@ cd app && go test ./...
 | 库文件大小 | darwin-arm64 1.48MB，darwin-amd64 1.38MB，linux-amd64 1.40MB，windows-amd64 1.40MB，windows-arm64 1.27MB |
 | 对二进制的影响 | 纯 Go 的 modernc 约增加 5MB（只含快照读写的程序 7.0MB，纯标准库对照 1.8MB）；插件方式下库不进二进制，只多一个 1.3–1.5MB 的文件，代码部分很小。整个应用里 MyGo 本身已经在，所以净节省约 2MB 左右（估算，未用完整应用实测） |
 | 加载方式 | macOS / Linux：`dlopen`（Linux 加 `RTLD_DEEPBIND`，避免和 WebKit 的系统 SQLite 冲突）；Windows：`syscall.LoadLibrary` + `GetProcAddress`，调用走 `purego.SyscallN` |
-| 库的位置 | 依次找：环境变量 `MYGO_NATIVE_SQLITECORE`、应用资源目录、可执行文件所在目录；都没有且未打包时，下载到用户缓存目录并校验 SHA-256；已打包的应用缺库会直接报错，不下载 |
+| 库的位置 | 依次找：环境变量 `MYGO_NATIVE_SQLITECORE`、应用资源目录、可执行文件所在目录；都没有且未打包时，下载到用户缓存目录并校验 SHA-256；已打包的应用缺库会直接报错，不下载。v0.11 之前的变量 `MYGO_SQLITE_LIBRARY` 指向的是旧库 mygo-sqlite3，和 Sqlitecore 不兼容，不做映射：只设了旧变量时，打开快照直接报错并提示改设 `MYGO_NATIVE_SQLITECORE`（`internal/snapshot/library.go`），不会悄悄忽略它去下载 |
 | 支持的平台 | darwin/linux/windows 的 amd64 和 arm64。**不支持 32 位**：现在 C# 版的 `win-x86` 用户升级不了，需要确认是否还有这类用户 |
 | 性能 | 5000 条文本：导出 42ms（840KB），读取 18ms |
 
