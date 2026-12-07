@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"klip/internal/app"
@@ -134,20 +133,6 @@ func TestImageInfo(t *testing.T) {
 	}
 }
 
-func TestPalettes(t *testing.T) {
-	d, l := PaletteFor(true), PaletteFor(false)
-	if d.Background != style.Hex("#1E1E1E") || l.Background != style.Hex("#F3F5F7") || d.Panel != style.Hex("#171717") {
-		t.Fatalf("backgrounds: %+v %+v", d.Background, l.Background)
-	}
-	// App.axaml writes #EE111111: alpha first.
-	if d.PreviewBg.A != 0xEE || d.PreviewBg.R != 0x11 || d.ToastBg.A != 0xCC || d.ToastBg.R != 0x33 {
-		t.Fatalf("translucent colours: %+v %+v", d.PreviewBg, d.ToastBg)
-	}
-	if l.ToastBg.A != 0xCC || l.ToastBg.R != 0x11 || l.Text != style.Hex("#202A36") {
-		t.Fatalf("light: %+v", l)
-	}
-}
-
 type fakeHost struct {
 	applied  []string
 	applyErr error
@@ -218,9 +203,27 @@ func newRig(t *testing.T, texts ...string) *rig {
 	}
 	ho := &fakeHost{}
 	m := New(h, ho)
-	m.Now = func() time.Time { return time.Date(2026, 5, 30, 18, 0, 0, 0, time.UTC) }
 	tt := ui.NewTester(m.View, w, hgt)
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("reads outside a tracked scope: %v", u)
+		}
+		if e := tt.StaticEffects(); len(e) > 0 {
+			t.Errorf("effects that follow nothing: %v", e)
+		}
+		if o := tt.OwnedWrites(); len(o) > 0 {
+			t.Errorf("writes to a signal while it is read: %v", o)
+		}
+	})
 	return &rig{t: t, h: h, m: m, tt: tt, ho: ho}
+}
+
+// set changes the model as the program would, on the window's thread, and
+// has the window show it.
+func (r *rig) set(f func()) {
+	f()
+	r.m.Refresh()
+	r.tt.Frame()
 }
 
 func (r *rig) texts() []string {
@@ -257,8 +260,8 @@ func TestViewSearch(t *testing.T) {
 		t.Fatalf("after searching: %q", r.tt.Texts())
 	}
 	r.tt.Key(ui.Ctrl, ui.KeyBackspace) // clears the whole query
-	if r.m.query != "" || !r.tt.HasText("banana") {
-		t.Fatalf("Ctrl+Backspace: query=%q texts=%q", r.m.query, r.tt.Texts())
+	if r.m.q.Peek() != "" || !r.tt.HasText("banana") {
+		t.Fatalf("Ctrl+Backspace: query=%q texts=%q", r.m.q.Peek(), r.tt.Texts())
 	}
 	r.tt.Key(0, ui.KeyEscape)
 	if r.ho.hidden != 1 {
@@ -353,9 +356,8 @@ func TestDeleteLocalAndWithCloud(t *testing.T) {
 	}
 
 	// With an account the cloud copy goes too: ask first.
-	r.ho.sync.Cloud = true
 	r.ho.deleted = nil
-	r.tt.Frame()
+	r.set(func() { r.ho.sync.Cloud = true })
 	if err := r.tt.RightClick("two"); err != nil {
 		t.Fatal(err)
 	}
@@ -438,8 +440,7 @@ func TestViewNoteEditing(t *testing.T) {
 		t.Fatalf("box still open: %q", r.tt.Texts())
 	}
 	// A note is found by search.
-	r.m.query = "买菜"
-	r.tt.Frame()
+	r.set(func() { r.m.q.Set("买菜") })
 	if r.tt.HasText("two") || !r.tt.HasText("one") {
 		t.Fatalf("search by note: %q", r.tt.Texts())
 	}
@@ -465,12 +466,15 @@ func TestViewNoteCancel(t *testing.T) {
 
 func TestViewFollowsHistoryChanges(t *testing.T) {
 	r := newRig(t, "one")
-	redraws := 0
-	r.m.Redraw = func() { redraws++ }
-	r.h.Add(ti("00000000-0000-0000-0000-0000000000ff", "fresh from the clipboard"))
-	if redraws == 0 {
-		t.Fatal("a change did not ask for a frame")
-	}
+	r.tt.Frame()
+	// The history says it changed from any thread; the window takes it up on
+	// its own, with no call from the program.
+	done := make(chan struct{})
+	go func() {
+		r.h.Add(ti("00000000-0000-0000-0000-0000000000ff", "fresh from the clipboard"))
+		close(done)
+	}()
+	<-done
 	r.tt.Frame()
 	if !r.tt.HasText("fresh from the clipboard") {
 		t.Fatalf("new item not shown: %q", r.tt.Texts())
@@ -524,8 +528,8 @@ func TestSearchBoxKeepsFocusAndDrivesList(t *testing.T) {
 	r.m.Reset()
 	r.tt.Frame()
 	r.tt.Type("thr")
-	if r.m.query != "thr" || len(r.m.rows()) != 1 {
-		t.Fatalf("query=%q rows=%d", r.m.query, len(r.m.rows()))
+	if r.m.q.Peek() != "thr" || len(r.m.rows()) != 1 {
+		t.Fatalf("query=%q rows=%d", r.m.q.Peek(), len(r.m.rows()))
 	}
 }
 
@@ -545,8 +549,7 @@ func TestKeyboardPinAndDelete(t *testing.T) {
 	}
 	// With a query the Delete key belongs to the search box.
 	r.ho.deleted = nil
-	r.m.query = "t"
-	r.tt.Frame()
+	r.set(func() { r.m.q.Set("t") })
 	r.tt.Key(0, ui.KeyDelete)
 	if len(r.ho.deleted) != 0 {
 		t.Fatalf("Delete with a query deleted %v", r.ho.deleted)
@@ -559,8 +562,8 @@ func TestCtrlFFocusesSearch(t *testing.T) {
 	r.tt.Key(ui.Ctrl, ui.KeyF)
 	r.tt.Frame()
 	r.tt.Type("on")
-	if r.m.query != "on" {
-		t.Fatalf("query = %q", r.m.query)
+	if r.m.q.Peek() != "on" {
+		t.Fatalf("query = %q", r.m.q.Peek())
 	}
 }
 
@@ -569,16 +572,14 @@ func TestUpdateButton(t *testing.T) {
 	if r.tt.HasText("更新") {
 		t.Fatal("a button without an update")
 	}
-	r.ho.update = "1.0.12"
-	r.tt.Frame()
+	r.set(func() { r.ho.update = "1.0.12" })
 	if err := r.tt.Click("更新"); err != nil {
 		t.Fatalf("%v (%q)", err, r.tt.Texts())
 	}
 	if r.ho.updates != 1 {
 		t.Fatal("not opened")
 	}
-	r.ho.applyng = true
-	r.tt.Frame()
+	r.set(func() { r.ho.applyng = true })
 	if !r.tt.HasText("更新中...") {
 		t.Fatalf("while applying: %q", r.tt.Texts())
 	}
@@ -586,13 +587,13 @@ func TestUpdateButton(t *testing.T) {
 
 func TestSyncBar(t *testing.T) {
 	r := newRig(t, "one")
-	r.ho.sync = app.SyncView{Cloud: true, Syncing: true, Progress: true, Text: "上传快照", Percent: 84}
-	r.tt.Frame()
+	r.set(func() {
+		r.ho.sync = app.SyncView{Cloud: true, Syncing: true, Progress: true, Text: "上传快照", Percent: 84}
+	})
 	if !r.tt.HasText("上传快照 84%") {
 		t.Fatalf("progress: %q", r.tt.Texts())
 	}
-	r.ho.sync = app.SyncView{Cloud: true}
-	r.tt.Frame()
+	r.set(func() { r.ho.sync = app.SyncView{Cloud: true} })
 	if r.tt.HasText("上传快照 84%") {
 		t.Fatal("progress stays")
 	}
@@ -605,9 +606,11 @@ func TestToastFades(t *testing.T) {
 	if !r.tt.HasText("请先登录") {
 		t.Fatalf("toast: %q", r.tt.Texts())
 	}
-	now := r.m.Now()
-	r.m.Now = func() time.Time { return now.Add(time.Second) }
-	r.tt.Frame()
+	r.tt.Advance(toastFor / 2)
+	if !r.tt.HasText("请先登录") {
+		t.Fatal("toast gone too soon")
+	}
+	r.tt.Advance(toastFor)
 	if r.tt.HasText("请先登录") {
 		t.Fatal("toast stays")
 	}
@@ -669,10 +672,10 @@ func TestDragReorder(t *testing.T) {
 	if !ok1 || !ok2 {
 		t.Fatalf("rows not found: %q", r.tt.Texts())
 	}
-	r.tt.Press(from.X+from.W/2, from.Y+from.H/2)
-	r.tt.Move(from.X+from.W/2, from.Y+from.H/2-20)
-	r.tt.Move(to.X+to.W/2, to.Y+to.H/2)
-	r.tt.Release(to.X+to.W/2, to.Y+to.H/2)
+	r.tt.Press(ui.Point{X: from.X + from.W/2, Y: from.Y + from.H/2}, 0)
+	r.tt.MoveTo(ui.Point{X: from.X + from.W/2, Y: from.Y + from.H/2 - 20})
+	r.tt.MoveTo(ui.Point{X: to.X + to.W/2, Y: to.Y + to.H/2})
+	r.tt.Release(ui.Point{X: to.X + to.W/2, Y: to.Y + to.H/2})
 	r.tt.Frame()
 	if len(r.ho.moved) != 1 || r.ho.moved[0][0] != "00000000-0000-0000-0000-000000000003" || r.ho.moved[0][1] != "00000000-0000-0000-0000-000000000001" {
 		t.Fatalf("moved = %v", r.ho.moved)
@@ -851,8 +854,8 @@ func TestOpenedKeepsQueryAndFolder(t *testing.T) {
 	}
 	r.m.Opened()
 	r.tt.Frame()
-	if r.m.query != "apple" || r.m.chosen != 0 || r.tt.HasText("banana") {
-		t.Fatalf("query=%q chosen=%d texts=%q", r.m.query, r.m.chosen, r.tt.Texts())
+	if r.m.q.Peek() != "apple" || r.m.chosen != 0 || r.tt.HasText("banana") {
+		t.Fatalf("query=%q chosen=%d texts=%q", r.m.q.Peek(), r.m.chosen, r.tt.Texts())
 	}
 	r.m.sec = sectionFavorites
 	r.m.dlg = &dialog{kind: "confirm", title: "x"}
@@ -889,12 +892,12 @@ func TestDragToTheEnd(t *testing.T) {
 		t.Fatalf("rows not found: %q", r.tt.Texts())
 	}
 	x, y := last.X+last.W/2, last.Y+last.H-8 // the strip at the foot of the last row
-	r.tt.Press(from.X+from.W/2, from.Y+from.H/2)
-	r.tt.Move(from.X+from.W/2, from.Y+from.H/2+20)
+	r.tt.Press(ui.Point{X: from.X + from.W/2, Y: from.Y + from.H/2}, 0)
+	r.tt.MoveTo(ui.Point{X: from.X + from.W/2, Y: from.Y + from.H/2 + 20})
 	r.tt.Frame()
-	r.tt.Move(x, y)
+	r.tt.MoveTo(ui.Point{X: x, Y: y})
 	r.tt.Frame()
-	r.tt.Release(x, y)
+	r.tt.Release(ui.Point{X: x, Y: y})
 	r.tt.Frame()
 	if len(r.ho.moved) != 1 || r.ho.moved[0][0] != "00000000-0000-0000-0000-000000000001" || r.ho.moved[0][1] != "" {
 		t.Fatalf("moved = %v", r.ho.moved)
@@ -1010,7 +1013,7 @@ func TestEnteringAFolderShowsItsFirstRow(t *testing.T) {
 	}
 	r.tt.Frame()
 	for range 30 {
-		r.tt.Scroll(w/2, hgt/2, 0, 400)
+		r.tt.Scroll(ui.Point{X: w / 2, Y: hgt / 2}, 0, 400)
 		r.tt.Frame()
 	}
 	if err := r.tt.Click("常用剪贴"); err != nil {
@@ -1030,5 +1033,122 @@ func TestApplyFailureKeepsPanelOpen(t *testing.T) {
 	r.m.run(action{kind: "apply", item: r.h.Items()[0]})
 	if r.ho.hidden != 0 || len(r.ho.applied) != 0 || r.m.toast != "写入剪贴板失败，请重试" {
 		t.Fatal("failure reported as success")
+	}
+}
+
+// In the note box Enter starts a new line and the arrows move in the text:
+// none of them reaches the list behind it.
+func TestNoteBoxKeepsEnterAndArrows(t *testing.T) {
+	r := newRig(t, "one", "two", "three")
+	if err := r.tt.RightClick("two"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.tt.ChooseMenuItem("添加备注"); err != nil {
+		t.Fatal(err)
+	}
+	r.tt.Frame()
+	r.tt.Type("a")
+	r.tt.Key(0, ui.KeyEnter)
+	r.tt.Type("b")
+	r.tt.Key(0, ui.KeyUp)
+	r.tt.Key(0, ui.KeyDown)
+	r.tt.Key(0, ui.KeyDown)
+	r.tt.Frame()
+	if r.m.dlg == nil || r.m.dlg.text.Peek() != "a\nb" {
+		t.Fatalf("note text: dlg=%v", r.m.dlg)
+	}
+	if r.m.chosen != 1 || len(r.ho.applied) != 0 {
+		t.Fatalf("the keys reached the list: chosen=%d applied=%v", r.m.chosen, r.ho.applied)
+	}
+}
+
+// With a query, Delete edits it; it deletes no item.
+func TestDeleteInTheQueryEditsIt(t *testing.T) {
+	r := newRig(t, "two", "twelve")
+	r.m.Reset()
+	r.tt.Frame()
+	r.tt.Type("tw")
+	r.tt.Key(0, ui.KeyHome)
+	r.tt.Key(0, ui.KeyDelete)
+	r.tt.Frame()
+	if got := r.m.q.Peek(); got != "w" || len(r.ho.deleted) != 0 {
+		t.Fatalf("query=%q deleted=%v", got, r.ho.deleted)
+	}
+}
+
+// The menu of a row is for that row, and it is the one chosen.
+func TestRightClickChoosesTheRow(t *testing.T) {
+	r := newRig(t, "one", "two", "three")
+	r.tt.Frame()
+	if err := r.tt.RightClick("three"); err != nil {
+		t.Fatal(err)
+	}
+	r.tt.CloseMenu()
+	r.tt.Frame()
+	if r.m.chosen != 2 {
+		t.Fatalf("chosen = %d", r.m.chosen)
+	}
+}
+
+// ink is the darkest pixel of a row's text: the colour it is written in.
+func (r *rig) ink(label string) int {
+	b, ok := r.tt.Find(label)
+	if !ok {
+		r.t.Fatalf("no %q in %q", label, r.tt.Texts())
+	}
+	img := r.tt.Image()
+	best := 3 * 255
+	for y := int(b.Y); y < int(b.Y+b.H); y++ {
+		for x := int(b.X); x < int(b.X+b.W); x++ {
+			c := img.RGBAAt(x, y)
+			if v := int(c.R) + int(c.G) + int(c.B); v < best {
+				best = v
+			}
+		}
+	}
+	return best
+}
+
+// The rows alternate in colour by their place: a row moved down by a new
+// item takes the colour of its new place.
+func TestRowsAlternateAfterAnInsert(t *testing.T) {
+	r := newRig(t, "one", "two")
+	r.tt.Frame()
+	const dark = 220 // Text (#202A36) is darker than this, Muted (#576575) is not
+	if r.ink("one") < dark || r.ink("two") >= dark {
+		t.Fatalf("before: one=%d two=%d", r.ink("one"), r.ink("two"))
+	}
+	r.h.Add(ti("00000000-0000-0000-0000-0000000000ff", "zero"))
+	r.tt.Frame()
+	if r.ink("zero") < dark || r.ink("one") >= dark || r.ink("two") < dark {
+		t.Fatalf("after: zero=%d one=%d two=%d", r.ink("zero"), r.ink("one"), r.ink("two"))
+	}
+}
+
+// The preview opens with a real pointer resting on a row, and closes once it
+// has gone.
+func TestHoverWithThePointer(t *testing.T) {
+	r := newRig(t, "one", "two")
+	r.tt.Frame()
+	if err := r.tt.Hover("one"); err != nil {
+		t.Fatal(err)
+	}
+	r.tt.Advance(previewShowDelay / 2)
+	if len(r.ho.previewed) != 0 {
+		t.Fatal("shown at once")
+	}
+	r.tt.Advance(previewShowDelay)
+	if len(r.ho.previewed) != 1 || r.ho.previewed[0] != "one" {
+		t.Fatalf("not shown after the delay: %v", r.ho.previewed)
+	}
+	hid := r.ho.hid
+	r.tt.MoveTo(ui.Point{X: w / 2, Y: hgt - 4})
+	r.tt.Advance(previewAnchorGrace / 2)
+	if r.ho.hid != hid {
+		t.Fatal("closed inside the grace")
+	}
+	r.tt.Advance(previewAnchorGrace)
+	if r.ho.hid != hid+1 {
+		t.Fatalf("not closed after the grace: hid=%d", r.ho.hid)
 	}
 }
