@@ -127,7 +127,7 @@ func (c *Client) http() *http.Client {
 var defaultHTTP = func() *http.Client {
 	t := netproxy.Transport()
 	t.ResponseHeaderTimeout = 30 * time.Second
-	return &http.Client{Transport: t}
+	return &http.Client{Transport: netproxy.RoundTripper(t)}
 }()
 
 func (c *Client) runtime() string {

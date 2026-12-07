@@ -13,6 +13,7 @@ package netproxy
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -26,16 +27,64 @@ import (
 )
 
 // Func is the Proxy of an http.Transport: the proxy for req, nil for none.
-func Func(req *http.Request) (*url.URL, error) { return std.proxy(req) }
+func Func(req *http.Request) (*url.URL, error) { return std.proxyFunc(req) }
 
-// Transport is http.DefaultTransport with Func as its proxy, and a dialer that
-// goes on to the script's next proxy when the one it named cannot be reached.
+// Transport is http.DefaultTransport with Func as its proxy.
 func Transport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = Func
-	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	t.DialContext = std.dial(d.DialContext)
 	return t
+}
+
+// RoundTripper is t (a Transport) that, when the script names several proxies
+// and the one it chose cannot be reached, sends the request again through the
+// next. Each try is the transport's own request through that proxy, so its
+// connections are kept under the proxy they are to.
+func RoundTripper(t *http.Transport) http.RoundTripper { return failover{base: t, r: std} }
+
+// chosenKey is the context key of the proxy a try goes through.
+type chosenKey struct{}
+
+type failover struct {
+	base http.RoundTripper
+	r    *resolver
+}
+
+func (f failover) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, ok := req.Context().Value(chosenKey{}).(*url.URL); ok {
+		return f.base.RoundTrip(req)
+	}
+	choices, err := f.r.choices(req)
+	if err != nil || len(choices) < 2 {
+		return f.base.RoundTrip(req)
+	}
+	var last error
+	for i, p := range choices {
+		try := req.Clone(context.WithValue(req.Context(), chosenKey{}, p))
+		if i > 0 && req.Body != nil && req.Body != http.NoBody {
+			// The body went with the try before: a request that cannot make
+			// it again stops here (the proxy is passed over next time).
+			if req.GetBody == nil {
+				return nil, last
+			}
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, last
+			}
+			try.Body = body
+		}
+		resp, err := f.base.RoundTrip(try)
+		if err == nil {
+			return resp, nil
+		}
+		var op *net.OpError
+		if !errors.As(err, &op) || op.Op != "proxyconnect" || req.Context().Err() != nil {
+			return nil, err
+		}
+		f.r.markBad(p)
+		last = err
+	}
+	return nil, last
 }
 
 // settings are the system's proxy settings: the script's address, the fixed
@@ -82,11 +131,9 @@ type resolver struct {
 	readAt  time.Time
 	pacs    map[string]pacAnswer
 	running map[string]*pacRun
-	// The proxies a script named, by address ("host:port"): the ones after
-	// each in its list, and until when one that could not be reached is
-	// passed over.
-	after map[string][]string
-	bad   map[string]time.Time
+	// Until when a script's proxy that could not be reached is passed over,
+	// by its address ("host:port").
+	bad map[string]time.Time
 }
 
 var std = &resolver{envSet: envSet, env: http.ProxyFromEnvironment, noProxy: noProxy, system: systemSettings, pac: systemPAC, now: time.Now}
@@ -119,14 +166,34 @@ func excluded(list string, u *url.URL) bool {
 	return err == nil && p == nil
 }
 
+// proxyFunc is the Proxy of a transport: the proxy a try of the failover
+// chose, or else the first choice.
+func (r *resolver) proxyFunc(req *http.Request) (*url.URL, error) {
+	if p, ok := req.Context().Value(chosenKey{}).(*url.URL); ok {
+		return p, nil
+	}
+	return r.proxy(req)
+}
+
+// proxy is the proxy for req: the first of its choices.
 func (r *resolver) proxy(req *http.Request) (*url.URL, error) {
+	c, err := r.choices(req)
+	if err != nil || len(c) == 0 {
+		return nil, err
+	}
+	return c[0], nil
+}
+
+// choices are the proxies req may go through, the one to try first first:
+// none to go direct, one, or a script's list.
+func (r *resolver) choices(req *http.Request) ([]*url.URL, error) {
 	u := req.URL
 	host := u.Hostname()
 	if loopback(host) {
 		return nil, nil
 	}
 	if r.envSet() {
-		return r.env(req)
+		return one(r.env(req))
 	}
 	if r.noProxy != nil && excluded(r.noProxy(), u) {
 		return nil, nil
@@ -135,10 +202,7 @@ func (r *resolver) proxy(req *http.Request) (*url.URL, error) {
 	if s.PAC != "" && r.pac != nil {
 		list, err := r.runPAC(req.Context(), s.PAC, u)
 		if err == nil {
-			if list == "" {
-				return nil, nil
-			}
-			return r.pick(list, u.Scheme), nil
+			return r.order(list, u.Scheme), nil
 		}
 		if cerr := req.Context().Err(); cerr != nil {
 			return nil, cerr
@@ -148,7 +212,14 @@ func (r *resolver) proxy(req *http.Request) (*url.URL, error) {
 	if s.Server == "" || bypassed(s.Bypass, u) {
 		return nil, nil
 	}
-	return parseServer(s.Server, u.Scheme), nil
+	return one(parseServer(s.Server, u.Scheme), nil)
+}
+
+func one(p *url.URL, err error) ([]*url.URL, error) {
+	if p == nil {
+		return nil, err
+	}
+	return []*url.URL{p}, err
 }
 
 func (r *resolver) settings() settings {
@@ -235,97 +306,49 @@ func (r *resolver) keep(key string, a pacAnswer) {
 	r.pacs[key] = a
 }
 
-// pick is the proxy of a script's list ("host:port;host2:port", in order of
-// preference) to use: the first that has not lately failed to be reached, or
-// the first of all when each has. The list is kept, so that dial can go on to
-// the next when this one cannot be reached.
-func (r *resolver) pick(list, scheme string) *url.URL {
+// order is a script's list ("host:port;host2:port", in order of preference,
+// "" for DIRECT) as the proxies to try: the ones that have not lately failed
+// to be reached first, each kind in the script's order.
+func (r *resolver) order(list, scheme string) []*url.URL {
 	if strings.Contains(list, "=") {
-		return parseServer(list, scheme)
+		p, _ := one(parseServer(list, scheme), nil)
+		return p
 	}
-	var all []*url.URL
-	for _, e := range strings.FieldsFunc(list, func(r rune) bool { return r == ';' || r == ' ' || r == '\t' }) {
-		if p := proxyURL(e, "http"); p != nil {
-			all = append(all, p)
-		}
-	}
-	if len(all) == 0 {
-		return nil
-	}
+	var fresh, failed []*url.URL
 	now := r.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.after == nil {
-		r.after = map[string][]string{}
-	}
-	addrs := make([]string, len(all))
-	for i, p := range all {
-		addrs[i] = proxyAddr(p)
-	}
-	for i := range addrs {
-		r.after[addrs[i]] = addrs[i+1:]
-	}
-	for i, a := range addrs {
-		if !now.Before(r.bad[a]) {
-			return all[i]
+	for _, e := range strings.FieldsFunc(list, func(r rune) bool { return r == ';' || r == ' ' || r == '\t' }) {
+		p := proxyURL(e, "http")
+		switch {
+		case p == nil:
+		case now.Before(r.bad[proxyAddr(p)]):
+			failed = append(failed, p)
+		default:
+			fresh = append(fresh, p)
 		}
 	}
-	return all[0]
+	return append(fresh, failed...)
 }
 
-// proxyAddr is the address the transport dials for proxy p.
+// markBad passes proxy p over for a while: it could not be reached.
+func (r *resolver) markBad(p *url.URL) {
+	now := r.now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.bad == nil {
+		r.bad = map[string]time.Time{}
+	}
+	r.bad[proxyAddr(p)] = now.Add(badFor)
+}
+
+// proxyAddr is the address of proxy p, its port filled in.
 func proxyAddr(p *url.URL) string {
 	port := p.Port()
 	if port == "" {
 		port = map[string]string{"http": "80", "https": "443", "socks5": "1080"}[p.Scheme]
 	}
 	return net.JoinHostPort(p.Hostname(), port)
-}
-
-// dial wraps the transport's dialer: when a proxy a script named cannot be
-// reached, it is passed over for a while and the next ones of its list are
-// tried in its place, so the request goes on through a working one. A
-// script's proxies are all HTTP proxies (WinHTTP keeps no other kind), so
-// any of them takes the same exchange.
-func (r *resolver) dial(base func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		c, err := base(ctx, network, addr)
-		if err == nil || ctx.Err() != nil {
-			return c, err
-		}
-		for _, next := range r.failed(addr) {
-			if c2, err2 := base(ctx, network, next); err2 == nil {
-				return c2, nil
-			} else if ctx.Err() != nil {
-				return nil, err2
-			}
-			r.failed(next)
-		}
-		return c, err
-	}
-}
-
-// failed notes that addr could not be reached, if it is a script's proxy,
-// and gives the ones after it in its list that have not failed lately.
-func (r *resolver) failed(addr string) []string {
-	now := r.now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	after, ok := r.after[addr]
-	if !ok {
-		return nil
-	}
-	if r.bad == nil {
-		r.bad = map[string]time.Time{}
-	}
-	r.bad[addr] = now.Add(badFor)
-	var next []string
-	for _, a := range after {
-		if !now.Before(r.bad[a]) {
-			next = append(next, a)
-		}
-	}
-	return next
 }
 
 // loopback says whether host is this machine.
@@ -383,7 +406,8 @@ func proxyURL(s, scheme string) *url.URL {
 
 // bypassed says whether u goes direct by the bypass list: patterns with *
 // wildcards matched against the host (or host:port when the pattern has a
-// port), and <local> for the names without a dot.
+// port; an IPv6 address with a port in brackets), and <local> for the names
+// without a dot.
 func bypassed(list string, u *url.URL) bool {
 	host := strings.ToLower(u.Hostname())
 	port := u.Port()
@@ -400,8 +424,13 @@ func bypassed(list string, u *url.URL) bool {
 				return true
 			}
 		case strings.HasPrefix(p, "<"):
-		case strings.Count(p, ":") == 1:
+		case strings.HasPrefix(p, "[") && strings.Contains(p, "]:"), // [fd00::1]:8443
+			!strings.HasPrefix(p, "[") && strings.Count(p, ":") == 1: // host:port
 			if glob(p, net.JoinHostPort(host, port)) {
+				return true
+			}
+		case strings.HasPrefix(p, "[") && strings.HasSuffix(p, "]"): // [fd00::1]
+			if glob(p[1:len(p)-1], host) {
 				return true
 			}
 		case glob(p, host):

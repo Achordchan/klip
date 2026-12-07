@@ -3,8 +3,11 @@ package netproxy
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
@@ -49,13 +52,19 @@ func TestParseServer(t *testing.T) {
 }
 
 func TestBypassed(t *testing.T) {
-	list := "localhost;127.*;10.*;*.corp.example.com;intranet;<local>;api.test:8443;<-loopback>"
+	list := "localhost;127.*;10.*;*.corp.example.com;intranet;<local>;api.test:8443;<-loopback>;[fd00::1]:8443;[fd00::2];fd00::3"
 	for _, c := range []struct {
 		u    string
 		want bool
 	}{
 		{"https://github.com/", false},
 		{"https://10.1.2.3/", true},
+		{"https://[fd00::1]:8443/", true},  // IPv6 with its port
+		{"https://[fd00::1]/", false},      // another port
+		{"http://[fd00::1]:8443/", true},   // the port given
+		{"https://[FD00::2]:9/", true},     // IPv6 in brackets, any port
+		{"https://[fd00::3]/", true},       // IPv6 bare
+		{"https://[fd00::4]:8443/", false}, // another address
 		{"https://build.corp.example.com/x", true},
 		{"https://corp.example.com/", false},
 		{"http://intranet/", true},
@@ -327,50 +336,112 @@ func TestNoProxyAlone(t *testing.T) {
 	}
 }
 
-// A script's proxy that cannot be reached: the dial goes on to the next of
-// its list, which serves from then on, and the first is tried again later.
+// A script's proxy that cannot be reached: the request goes again through
+// the next of its list, with its body; the connection is kept under the proxy
+// it is to, and the proxy that failed is passed over for a while.
 func TestPACFailover(t *testing.T) {
 	dead, _ := net.Listen("tcp", "127.0.0.1:0")
-	deadAddr := dead.Addr().String()
+	a := dead.Addr().String()
 	dead.Close()
-	live, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer live.Close()
-	go func() {
-		for {
-			c, err := live.Accept()
-			if err != nil {
-				return
+	var hits atomic.Int32
+	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, "via b %s %s", r.URL, body)
+	}))
+	defer b.Close()
+	bAddr := strings.TrimPrefix(b.URL, "http://")
+	now := time.Unix(1, 0)
+	r := &resolver{
+		envSet: func() bool { return false },
+		system: func() settings { return settings{PAC: "http://pac/"} },
+		pac: func(_ string, u *url.URL) (string, error) {
+			if u.Path == "/only-a" {
+				return a, nil
 			}
-			c.Close()
-		}
-	}()
-	f := &fake{set: settings{PAC: "http://pac/"}, pacList: deadAddr + "; " + live.Addr().String(), now: time.Unix(1, 0)}
-	r := f.resolver()
-	first, _ := r.proxy(req(t, "https://github.com/"))
-	if first == nil || first.Host != deadAddr {
-		t.Fatalf("first: %s", str(first))
+			return a + "; " + bAddr, nil
+		},
+		now: func() time.Time { return now },
 	}
-	d := &net.Dialer{Timeout: 5 * time.Second}
-	c, err := r.dial(d.DialContext)(context.Background(), "tcp", deadAddr)
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = r.proxyFunc
+	defer tr.CloseIdleConnections()
+	c := &http.Client{Transport: failover{base: tr, r: r}}
+
+	resp, err := c.Post("http://sync.test/both", "text/plain", strings.NewReader("hello"))
 	if err != nil {
 		t.Fatalf("no failover: %v", err)
 	}
-	if c.RemoteAddr().String() != live.Addr().String() {
-		t.Fatalf("dialed %s", c.RemoteAddr())
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(got) != "via b http://sync.test/both hello" {
+		t.Fatalf("got %q", got)
 	}
-	c.Close()
-	if u, _ := r.proxy(req(t, "https://github.com/")); u == nil || u.Host != live.Addr().String() {
-		t.Fatalf("after the failure: %s", str(u))
+	// A request the script sends through a alone is not given b's connection.
+	if resp, err := c.Get("http://sync.test/only-a"); err == nil {
+		resp.Body.Close()
+		t.Fatalf("went through b: %s", resp.Status)
 	}
-	f.now = f.now.Add(badFor)
-	if u, _ := r.proxy(req(t, "https://github.com/x")); u == nil || u.Host != deadAddr {
-		t.Fatalf("tried again later: %s", str(u))
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("b served %d", n)
 	}
-	// An address no script named is dialed as it is.
-	if _, err := r.dial(d.DialContext)(context.Background(), "tcp", "127.0.0.1:1"); err == nil {
-		t.Fatal("a direct dial was redirected")
+	// Passed over now: b first; a again later.
+	if p, _ := r.proxy(req(t, "http://sync.test/both")); p == nil || p.Host != bAddr {
+		t.Fatalf("after the failure: %s", str(p))
+	}
+	now = now.Add(badFor)
+	if p, _ := r.proxy(req(t, "http://sync.test/both")); p == nil || p.Host != a {
+		t.Fatalf("tried again later: %s", str(p))
+	}
+	// A body that cannot be sent again stops at the first proxy.
+	rq, _ := http.NewRequest(http.MethodPost, "http://sync.test/both", io.NopCloser(strings.NewReader("x")))
+	if resp, err := c.Do(rq); err == nil {
+		resp.Body.Close()
+		t.Fatal("a body that cannot be replayed was sent again")
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("b served %d", n)
+	}
+}
+
+// Each request tries the list its own script answer gave.
+func TestPACFailoverPerRequest(t *testing.T) {
+	dead, _ := net.Listen("tcp", "127.0.0.1:0")
+	a := dead.Addr().String()
+	dead.Close()
+	serve := func(name string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, name) }))
+	}
+	b, cc := serve("b"), serve("c")
+	defer b.Close()
+	defer cc.Close()
+	r := &resolver{
+		envSet: func() bool { return false },
+		system: func() settings { return settings{PAC: "http://pac/"} },
+		pac: func(_ string, u *url.URL) (string, error) {
+			if u.Path == "/to-b" {
+				return a + ";" + strings.TrimPrefix(b.URL, "http://"), nil
+			}
+			return a + ";" + strings.TrimPrefix(cc.URL, "http://"), nil
+		},
+		now: func() time.Time { return time.Unix(1, 0) },
+	}
+	// Both answers are had first, as two requests at once would.
+	_, _ = r.choices(req(t, "http://sync.test/to-c"))
+	_, _ = r.choices(req(t, "http://sync.test/to-b"))
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = r.proxyFunc
+	defer tr.CloseIdleConnections()
+	c := &http.Client{Transport: failover{base: tr, r: r}}
+	for path, want := range map[string]string{"/to-c": "c", "/to-b": "b"} {
+		resp, err := c.Get("http://sync.test" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(got) != want {
+			t.Fatalf("%s went through %s", path, got)
+		}
 	}
 }
