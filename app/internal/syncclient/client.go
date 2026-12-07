@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"klip/internal/model"
+	"klip/internal/netproxy"
 )
 
 // Timeouts of the C# client.
@@ -60,11 +61,15 @@ func New(baseURL string) *Client {
 	return NewWithHTTP(baseURL, nil)
 }
 
+// defaultHTTP is the client of New: through the system's proxy, its
+// connections shared by every Client.
+var defaultHTTP = &http.Client{Transport: netproxy.RoundTripper(netproxy.Transport())}
+
 // NewWithHTTP is New with the HTTP client to use. Its Timeout must be zero:
 // every call sets its own.
 func NewWithHTTP(baseURL string, h *http.Client) *Client {
 	if h == nil {
-		h = &http.Client{}
+		h = defaultHTTP
 	}
 	return &Client{
 		baseURL:        strings.TrimRight(strings.TrimSpace(baseURL), "/"),
