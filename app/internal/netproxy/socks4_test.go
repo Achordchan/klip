@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -136,5 +137,72 @@ func TestSOCKS4Refused(t *testing.T) {
 	start := time.Now()
 	if _, err := socks4Dial(quiet.Addr().String(), (&net.Dialer{}).DialContext)(ctx, "tcp", "127.0.0.1:80"); err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("quiet proxy: %v after %s", err, time.Since(start))
+	}
+}
+
+// A SOCKS4 proxy that takes the connection and never answers, through the
+// real transport: the handshake gives up on its own, the connection is
+// closed, and the request goes on to the script's next way.
+func TestSOCKS4SilentProxyThroughTransport(t *testing.T) {
+	old := socks4Handshake
+	socks4Handshake = 200 * time.Millisecond
+	defer func() { socks4Handshake = old }()
+	oldLookup := lookupIP4
+	lookupIP4 = func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("127.0.0.1")}, nil }
+	defer func() { lookupIP4 = oldLookup }()
+
+	silent, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer silent.Close()
+	closed := make(chan struct{}, 4)
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				io.Copy(io.Discard, c) // until the dialer gives up and closes
+				c.Close()
+				closed <- struct{}{}
+			}()
+		}
+	}()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "origin") }))
+	defer origin.Close()
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(origin.URL, "http://"))
+	var asked atomic.Value
+	good := socks4Server(t, false, &asked)
+	defer good.Close()
+
+	r := &resolver{
+		envSet: func() bool { return false },
+		system: func() settings { return settings{PAC: "http://pac/"} },
+		pac: func(string, *url.URL) (string, error) {
+			return "socks4://" + silent.Addr().String() + ";socks4://" + good.Addr().String(), nil
+		},
+		now: func() time.Time { return time.Unix(1, 0) },
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = r.proxyFunc
+	f := &failover{base: tr, r: r}
+	defer func() {
+		for _, t := range f.socks4 {
+			t.CloseIdleConnections()
+		}
+	}()
+	start := time.Now()
+	resp, err := (&http.Client{Transport: f}).Get("http://origin.test:" + port + "/")
+	if err != nil {
+		t.Fatalf("after a silent proxy: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(got) != "origin" || time.Since(start) > 5*time.Second {
+		t.Fatalf("got %q after %s", got, time.Since(start))
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection to the silent proxy was left open")
 	}
 }

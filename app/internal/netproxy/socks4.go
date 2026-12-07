@@ -10,6 +10,12 @@ import (
 	"time"
 )
 
+// socks4Handshake bounds the exchange with a SOCKS4 proxy after the TCP
+// connection: the transport dials apart from the request (its cancellation
+// and deadline do not reach here), so a proxy that never answers would hold
+// the dial for ever, and the next way would not be tried.
+var socks4Handshake = 15 * time.Second
+
 // lookupIP4 resolves a host to its IPv4 addresses (a variable for tests).
 var lookupIP4 = func(ctx context.Context, host string) ([]net.IP, error) {
 	return net.DefaultResolver.LookupIP(ctx, "ip4", host)
@@ -51,11 +57,13 @@ func socks4Dial(proxy string, dial func(ctx context.Context, network, addr strin
 		if err != nil {
 			return nil, err
 		}
-		// The exchange ends with the request: by its deadline, or when it is
-		// cancelled.
-		if dl, ok := ctx.Deadline(); ok {
-			c.SetDeadline(dl)
+		// The exchange ends in socks4Handshake at most, or sooner with the
+		// dial's context.
+		dl := time.Now().Add(socks4Handshake)
+		if d, ok := ctx.Deadline(); ok && d.Before(dl) {
+			dl = d
 		}
+		c.SetDeadline(dl)
 		stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Unix(1, 0)) })
 		err = socks4Connect(c, ip, port)
 		if !stop() && err == nil {
