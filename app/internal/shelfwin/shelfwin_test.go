@@ -193,11 +193,27 @@ func newRig(t *testing.T, paths ...string) *rig {
 	h := &fakeHost{}
 	m := New(h)
 	m.AddFiles(paths)
-	return &rig{t: t, m: m, h: h, tt: ui.NewTester(m.View, CompactSize, CompactSize)}
+	tt := ui.NewTester(m.View, CompactSize, CompactSize)
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if u := tt.StaticEffects(); len(u) > 0 {
+			t.Errorf("static effects: %v", u)
+		}
+		if u := tt.OwnedWrites(); len(u) > 0 {
+			t.Errorf("owned writes: %v", u)
+		}
+	})
+	return &rig{t: t, m: m, h: h, tt: tt}
 }
 
 func (r *rig) frame() {
-	r.tt.SetSize(map[bool]int{false: CompactSize, true: ExpandedSize}[r.m.Expanded], map[bool]int{false: CompactSize, true: ExpandedSize}[r.m.Expanded])
+	size := float32(CompactSize)
+	if r.m.Expanded {
+		size = ExpandedSize
+	}
+	r.tt.Resize(size, size)
 	r.tt.Frame()
 }
 
@@ -205,7 +221,9 @@ func (r *rig) click(s string, mods ...ui.Modifiers) {
 	r.t.Helper()
 	var err error
 	if len(mods) > 0 {
-		err = r.tt.ClickWith(mods[0], s)
+		r.tt.HoldModifiers(mods[0])
+		err = r.tt.Click(s)
+		r.tt.HoldModifiers(0)
 	} else {
 		err = r.tt.Click(s)
 	}
@@ -356,5 +374,31 @@ func TestManyFilesAreNotAllDrawn(t *testing.T) {
 	}
 	if n := len(r.tt.Texts()); n > 400 {
 		t.Fatalf("%d texts drawn for 3000 files: the list is not virtualized", n)
+	}
+}
+
+// Files dragged over the shelf light it up; dropped, they are on it, and the
+// window made before shows them.
+func TestDroppedFilesShow(t *testing.T) {
+	dir := t.TempDir()
+	r := newRig(t)
+	at := ui.Point{X: CompactSize / 2, Y: CompactSize / 2}
+	data, err := transfer.FileData(file(t, dir, "dropped.txt", 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.tt.DragData(at, data, transfer.Copy) {
+		t.Fatal("the shelf does not take files")
+	}
+	r.tt.Frame()
+	if !r.tt.HasText("松开以放入") {
+		t.Fatalf("no hint while dragging: %q", r.tt.Texts())
+	}
+	if op := r.tt.DropData(at, data, transfer.Copy); op != transfer.Copy {
+		t.Fatalf("the drop was refused: %v", op)
+	}
+	r.frame()
+	if r.tt.HasText("松开以放入") || !r.tt.HasText("dropped.txt") || len(r.m.Items) != 1 {
+		t.Fatalf("after the drop: %q %+v", r.tt.Texts(), r.m.Items)
 	}
 }

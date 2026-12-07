@@ -18,7 +18,7 @@ func TestShots(t *testing.T) {
 	}
 	files := t.TempDir()
 	save := func(name string, m *Model, size int) {
-		tt := ui.NewTester(m.View, size, size)
+		tt := ui.NewTester(m.View, float32(size), float32(size))
 		if os.Getenv("KLIP_DARK") == "1" {
 			tt.SetDark(true)
 		}
