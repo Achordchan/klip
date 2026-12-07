@@ -45,7 +45,12 @@ func Transport() *http.Transport {
 // next way. Nothing of the request has left by then. Each try is the
 // transport's own request through that proxy, so its connections are kept
 // under the proxy they are to.
-func RoundTripper(t *http.Transport) http.RoundTripper { return failover{base: t, r: std} }
+//
+// A SOCKS proxy of the system's (socks=, a script's SOCKS) is SOCKS4, as
+// WinINet speaks it; Go's transport knows only SOCKS5, so a request through
+// one goes by a transport of its own that dials through it (socks4.go).
+// The callers use this, not Func alone.
+func RoundTripper(t *http.Transport) http.RoundTripper { return &failover{base: t, r: std} }
 
 // chosenKey is the context key of the proxy a try goes through.
 type chosenKey struct{}
@@ -54,16 +59,45 @@ type chosenKey struct{}
 var direct = &url.URL{Scheme: "direct"}
 
 type failover struct {
-	base http.RoundTripper
+	base *http.Transport
 	r    *resolver
+
+	mu     sync.Mutex
+	socks4 map[string]*http.Transport // by the proxy's address
 }
 
-func (f failover) RoundTrip(req *http.Request) (*http.Response, error) {
+// transportFor is the transport a try through p goes by: base, or for a
+// SOCKS4 proxy the one that dials through it, its connections its own.
+func (f *failover) transportFor(p *url.URL) http.RoundTripper {
+	if p.Scheme != "socks4" {
+		return f.base
+	}
+	addr := proxyAddr(p)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := f.socks4[addr]; ok {
+		return t
+	}
+	dial := f.base.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	t := f.base.Clone()
+	t.Proxy = nil
+	t.DialContext = socks4Dial(addr, dial)
+	if f.socks4 == nil {
+		f.socks4 = map[string]*http.Transport{}
+	}
+	f.socks4[addr] = t
+	return t
+}
+
+func (f *failover) RoundTrip(req *http.Request) (*http.Response, error) {
 	if _, ok := req.Context().Value(chosenKey{}).(*url.URL); ok {
 		return f.base.RoundTrip(req)
 	}
 	choices, err := f.r.choices(req)
-	if err != nil || len(choices) < 2 {
+	if err != nil || len(choices) == 0 || len(choices) == 1 && choices[0].Scheme != "socks4" {
 		return f.base.RoundTrip(req)
 	}
 	var last error
@@ -87,7 +121,7 @@ func (f failover) RoundTrip(req *http.Request) (*http.Response, error) {
 		try = try.WithContext(httptrace.WithClientTrace(try.Context(), &httptrace.ClientTrace{
 			GotConn: func(httptrace.GotConnInfo) { got.Store(true) },
 		}))
-		resp, err := f.base.RoundTrip(try)
+		resp, err := f.transportFor(p).RoundTrip(try)
 		if err == nil {
 			return resp, nil
 		}
@@ -373,7 +407,7 @@ func (r *resolver) markBad(p *url.URL) {
 func proxyAddr(p *url.URL) string {
 	port := p.Port()
 	if port == "" {
-		port = map[string]string{"http": "80", "https": "443", "socks5": "1080"}[p.Scheme]
+		port = map[string]string{"http": "80", "https": "443", "socks4": "1080", "socks5": "1080"}[p.Scheme]
 	}
 	return net.JoinHostPort(p.Hostname(), port)
 }
@@ -389,8 +423,8 @@ func loopback(host string) bool {
 
 // parseServer is the proxy for a request of scheme in a WinINet proxy list:
 // one "host:port" for every scheme, or "scheme=host:port" entries, of which
-// socks= serves the schemes without their own (as SOCKS5, the one Go
-// speaks). nil when the list has none for scheme.
+// socks= serves the schemes without their own (as SOCKS4, the version
+// WinINet speaks). nil when the list has none for scheme.
 func parseServer(list, scheme string) *url.URL {
 	entries := strings.FieldsFunc(list, func(r rune) bool { return r == ';' || r == ' ' || r == '\t' })
 	if len(entries) == 0 {
@@ -413,7 +447,7 @@ func parseServer(list, scheme string) *url.URL {
 		}
 	}
 	if socks != "" {
-		return proxyURL(socks, "socks5")
+		return proxyURL(socks, "socks4")
 	}
 	return nil
 }

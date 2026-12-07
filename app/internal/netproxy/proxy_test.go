@@ -39,7 +39,7 @@ func TestParseServer(t *testing.T) {
 		{"http://proxy.lan:8080", "https", "http://proxy.lan:8080"},
 		{"http=a:1;https=b:2;socks=c:3", "https", "http://b:2"},
 		{"http=a:1;https=b:2;socks=c:3", "http", "http://a:1"},
-		{"http=a:1;socks=c:3", "https", "socks5://c:3"},
+		{"http=a:1;socks=c:3", "https", "socks4://c:3"},
 		{"http=a:1", "https", "DIRECT"},
 		{"HTTPS=b:2", "https", "http://b:2"},
 		{"10.0.0.1:3128; 10.0.0.2:3128", "https", "http://10.0.0.1:3128"}, // a script's list: the first
@@ -366,7 +366,7 @@ func TestPACFailover(t *testing.T) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = r.proxyFunc
 	defer tr.CloseIdleConnections()
-	c := &http.Client{Transport: failover{base: tr, r: r}}
+	c := &http.Client{Transport: &failover{base: tr, r: r}}
 
 	resp, err := c.Post("http://sync.test/both", "text/plain", strings.NewReader("hello"))
 	if err != nil {
@@ -432,7 +432,7 @@ func TestPACFailoverPerRequest(t *testing.T) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = r.proxyFunc
 	defer tr.CloseIdleConnections()
-	c := &http.Client{Transport: failover{base: tr, r: r}}
+	c := &http.Client{Transport: &failover{base: tr, r: r}}
 	for path, want := range map[string]string{"/to-c": "c", "/to-b": "b"} {
 		resp, err := c.Get("http://sync.test" + path)
 		if err != nil {
@@ -507,7 +507,7 @@ func TestPACFailoverConnect(t *testing.T) {
 		tr.Proxy = r.proxyFunc
 		tr.TLSClientConfig = origin.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 		tr.TLSClientConfig.ServerName = "example.com"
-		c := &http.Client{Transport: failover{base: tr, r: r}}
+		c := &http.Client{Transport: &failover{base: tr, r: r}}
 		served.Store(0)
 		resp, err := c.Post("https://sync.test/upload", "text/plain", strings.NewReader("data"))
 		if err != nil {
@@ -551,7 +551,7 @@ func TestPACDirectFallback(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
-	c := &http.Client{Transport: failover{base: tr, r: r}}
+	c := &http.Client{Transport: &failover{base: tr, r: r}}
 	resp, err := c.Get("http://origin.test/")
 	if err != nil {
 		t.Fatalf("no direct fallback: %v", err)

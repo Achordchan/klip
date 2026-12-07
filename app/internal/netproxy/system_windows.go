@@ -228,7 +228,7 @@ func resultWay(e proxyResultEntry) string {
 	case schemeHTTPS:
 		scheme = "https"
 	case schemeSOCKS:
-		scheme = "socks5"
+		scheme = "socks4" // a script's SOCKS: version 4, as WinINet takes it
 	}
 	return scheme + "://" + net.JoinHostPort(windows.UTF16PtrToString(e.Host), strconv.Itoa(int(e.Port)))
 }
