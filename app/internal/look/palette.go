@@ -1,4 +1,6 @@
-package panel
+// Package look is the look the windows of Klip share: the colours of
+// App.axaml, the sizes of text, the buttons, and the themes of the windows.
+package look
 
 import s "github.com/egoist/mygo/style"
 
@@ -60,4 +62,31 @@ func PaletteFor(dark bool) Palette {
 	p.PreviewBg = s.Hex("#FFFFFFEE")
 	p.ToastBg, p.ToastText = s.Hex("#111111CC"), s.Hex("#FFFFFF")
 	return p
+}
+
+// Colors is the palette that follows the window's appearance: each colour is
+// the light one's and the dark one's (s.LightDark), which the window resolves
+// as it paints. Style with these; PaletteFor is for code that needs one
+// side's colours whole.
+var Colors = themed()
+
+func themed() Palette {
+	l, d := PaletteFor(false), PaletteFor(true)
+	pair := func(a, b s.Color) s.Color {
+		if a == b {
+			return a
+		}
+		return s.LightDark(a, b)
+	}
+	return Palette{
+		Background: pair(l.Background, d.Background), Panel: pair(l.Panel, d.Panel),
+		Control: pair(l.Control, d.Control), Hover: pair(l.Hover, d.Hover), Pressed: pair(l.Pressed, d.Pressed),
+		Border: pair(l.Border, d.Border), Divider: pair(l.Divider, d.Divider),
+		Text: pair(l.Text, d.Text), Muted: pair(l.Muted, d.Muted), Muted2: pair(l.Muted2, d.Muted2),
+		PreviewBg: pair(l.PreviewBg, d.PreviewBg), PreviewBtn: pair(l.PreviewBtn, d.PreviewBtn),
+		ToastBg: pair(l.ToastBg, d.ToastBg), ToastText: pair(l.ToastText, d.ToastText),
+		Star: pair(l.Star, d.Star), UpdateBg: pair(l.UpdateBg, d.UpdateBg), UpdateEdge: pair(l.UpdateEdge, d.UpdateEdge),
+		Blue: pair(l.Blue, d.Blue), Red: pair(l.Red, d.Red),
+		WorkingIcon: pair(l.WorkingIcon, d.WorkingIcon), OKIcon: pair(l.OKIcon, d.OKIcon), ErrIcon: pair(l.ErrIcon, d.ErrIcon),
+	}
 }
