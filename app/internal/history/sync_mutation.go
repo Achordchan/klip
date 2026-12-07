@@ -92,6 +92,9 @@ func (s *Service) RemoveFiles(files []string) error {
 		if keep[strings.ToLower(p)] {
 			continue
 		}
+		// No item shows this picture any more: neither does its thumbnail,
+		// whether the picture is ours to delete, or is already gone.
+		thumbs.Forget(p)
 		if !s.managedPath(p) {
 			continue
 		}
@@ -100,7 +103,6 @@ func (s *Service) RemoveFiles(files []string) error {
 			if err = os.Remove(p); err != nil && first == nil {
 				first = err
 			}
-			thumbs.Forget(p)
 		}
 	}
 	return first

@@ -542,3 +542,26 @@ func TestRemovingAnImageRemovesItsThumbnail(t *testing.T) {
 		t.Fatalf("clearing left %v", m)
 	}
 }
+
+func TestSyncRemovalForgetsTheThumbnailOfAPictureAlreadyGone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "thumbs")
+	thumbs.SetDir(dir)
+	defer thumbs.SetDir("")
+	r := newRig(t)
+	it := r.image("hx")
+	src, ok := thumbs.Begin(*it.ImageFilePath, thumbs.Mark())
+	if !ok {
+		t.Fatal("begin")
+	}
+	thumbs.Store(src, thumbs.ListSide, image.NewRGBA(image.Rect(0, 0, 8, 8)), 8, 8)
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.kth")); len(m) != 1 {
+		t.Fatalf("stored %v", m)
+	}
+	os.Remove(*it.ImageFilePath) // deleted outside Klip while it runs
+	if err := r.svc.RemoveFiles([]string{*it.ImageFilePath}); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.kth")); len(m) != 0 {
+		t.Fatalf("the thumbnail of a picture already gone stayed: %v", m)
+	}
+}
