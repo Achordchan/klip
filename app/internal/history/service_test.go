@@ -521,7 +521,11 @@ func TestRemovingAnImageRemovesItsThumbnail(t *testing.T) {
 	r.svc.Add(keep)
 	r.svc.Add(gone)
 	for _, it := range []model.Item{keep, gone} {
-		thumbs.Store(*it.ImageFilePath, thumbs.ListSide, image.NewRGBA(image.Rect(0, 0, 8, 8)), 8, 8)
+		src, ok := thumbs.Begin(*it.ImageFilePath, thumbs.Mark())
+		if !ok {
+			t.Fatal("begin")
+		}
+		thumbs.Store(src, thumbs.ListSide, image.NewRGBA(image.Rect(0, 0, 8, 8)), 8, 8)
 	}
 	if m, _ := filepath.Glob(filepath.Join(dir, "*.kth")); len(m) != 2 {
 		t.Fatalf("stored %v", m)

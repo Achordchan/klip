@@ -198,10 +198,7 @@ func (p *program) ready() {
 	p.model.Redraw = p.redraw
 	// Once the program has settled: drop the thumbnails of pictures that went
 	// while it was not running, and make the ones the list has not got yet.
-	time.AfterFunc(5*time.Second, func() {
-		thumbs.Sweep()
-		p.model.WarmThumbnails()
-	})
+	time.AfterFunc(5*time.Second, p.model.TidyThumbnails)
 	p.about = &aboutwin.Manager{Version: host{p}.Version(), Quitting: p.quitting.Load}
 	p.preview = &previewwin.Manager{IconOf: appIcon, Left: p.model.PreviewLeft, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
 

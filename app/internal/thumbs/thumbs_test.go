@@ -74,7 +74,11 @@ func TestStoreLoadAndStaleness(t *testing.T) {
 		t.Fatal("nothing stored yet")
 	}
 	small := Shrink(image.NewRGBA(image.Rect(0, 0, 300, 100)), ListSide)
-	Store(src, ListSide, small, 300, 100)
+	s, ok := Begin(src, Mark())
+	if !ok {
+		t.Fatal("begin")
+	}
+	Store(s, ListSide, small, 300, 100)
 	img, ow, oh, ok := Load(src, ListSide)
 	if !ok || ow != 300 || oh != 100 || img.Bounds().Dx() != 72 || img.Bounds().Dy() != 24 {
 		t.Fatalf("load: ok=%v %dx%d %v", ok, ow, oh, img)
@@ -90,7 +94,7 @@ func TestStoreLoadAndStaleness(t *testing.T) {
 	if _, _, _, ok := Load(src, ListSide); ok {
 		t.Fatal("a thumbnail of a changed picture was used")
 	}
-	Sweep()
+	Sweep(nil)
 	if m, _ := filepath.Glob(filepath.Join(d, "*.kth")); len(m) != 0 {
 		t.Fatalf("stale thumbnail kept: %v", m)
 	}
@@ -114,9 +118,79 @@ func TestForgetAndSweepRemoveThumbnailsOfDeletedPictures(t *testing.T) {
 	}
 	os.Remove(b) // deleted while the program was not running
 	os.WriteFile(filepath.Join(d, ".part-123"), []byte("x"), 0o600)
-	Sweep()
+	Sweep(nil)
 	if m, _ := filepath.Glob(filepath.Join(d, "*")); len(m) != 0 {
 		t.Fatalf("left behind: %v", m)
+	}
+}
+
+func TestForgetDropsAThumbnailBeingMade(t *testing.T) {
+	d := withDir(t)
+	src := filepath.Join(t.TempDir(), "a.png")
+	writePNG(t, src, image.NewRGBA(image.Rect(0, 0, 50, 50)))
+	// The history is read (mark), the picture is being read for its
+	// thumbnail (Begin), and meanwhile its item is deleted (Forget) while
+	// the file stays, as one Klip does not own does.
+	mark := Mark()
+	s, ok := Begin(src, mark)
+	if !ok {
+		t.Fatal("begin")
+	}
+	Forget(src)
+	Store(s, ListSide, Shrink(image.NewRGBA(image.Rect(0, 0, 50, 50)), ListSide), 50, 50)
+	if m, _ := filepath.Glob(filepath.Join(d, "*")); len(m) != 0 {
+		t.Fatalf("a forgotten picture got its thumbnail back: %v", m)
+	}
+	// Begun after the Forget, with the mark of a reading from before it (the
+	// item was in a list read earlier): dropped too.
+	s, _ = Begin(src, mark)
+	Store(s, ListSide, Shrink(image.NewRGBA(image.Rect(0, 0, 50, 50)), ListSide), 50, 50)
+	if m, _ := filepath.Glob(filepath.Join(d, "*")); len(m) != 0 {
+		t.Fatalf("a stale reading made a thumbnail: %v", m)
+	}
+	// Copied again later: a new reading of the history keeps it.
+	s, _ = Begin(src, Mark())
+	Store(s, ListSide, Shrink(image.NewRGBA(image.Rect(0, 0, 50, 50)), ListSide), 50, 50)
+	if _, _, _, ok := Load(src, ListSide); !ok {
+		t.Fatal("a picture back in the history got no thumbnail")
+	}
+}
+
+func TestStoreDropsAPictureChangedWhileItWasRead(t *testing.T) {
+	d := withDir(t)
+	src := filepath.Join(t.TempDir(), "a.png")
+	writePNG(t, src, image.NewRGBA(image.Rect(0, 0, 50, 50)))
+	s, ok := Begin(src, Mark())
+	if !ok {
+		t.Fatal("begin")
+	}
+	old := Shrink(image.NewRGBA(image.Rect(0, 0, 50, 50)), ListSide) // decoded from the old file
+	// replaced meanwhile by another picture
+	writePNG(t, src+".new", image.NewRGBA(image.Rect(0, 0, 80, 20)))
+	if err := os.Rename(src+".new", src); err != nil {
+		t.Fatal(err)
+	}
+	Store(s, ListSide, old, 50, 50)
+	if m, _ := filepath.Glob(filepath.Join(d, "*")); len(m) != 0 {
+		t.Fatalf("pixels of the old picture were kept for the new one: %v", m)
+	}
+}
+
+func TestSweepRemovesThumbnailsThatAreNotWanted(t *testing.T) {
+	d := withDir(t)
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.png"), filepath.Join(dir, "b.png")
+	for _, p := range []string{a, b} {
+		writePNG(t, p, image.NewRGBA(image.Rect(0, 0, 50, 50)))
+		Make(p, image.NewRGBA(image.Rect(0, 0, 50, 50)))
+	}
+	// b's item is gone from the history; its file is still there
+	Sweep(func(src string) bool { return src == a })
+	if _, _, _, ok := Load(a, ListSide); !ok {
+		t.Fatal("a wanted thumbnail was removed")
+	}
+	if m, _ := filepath.Glob(filepath.Join(d, "*.kth")); len(m) != 1 {
+		t.Fatalf("left %v", m)
 	}
 }
 

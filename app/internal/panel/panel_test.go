@@ -742,6 +742,29 @@ func TestThumbnailsAreKeptOnDiskForTheNextTime(t *testing.T) {
 	wait(&again)
 }
 
+func TestWarmMakesNoThumbnailOfAPictureDeletedSince(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "thumbs")
+	thumbs.SetDir(dir)
+	defer thumbs.SetDir("")
+	keep, gone := filepath.Join(t.TempDir(), "keep.png"), filepath.Join(t.TempDir(), "gone.png")
+	for _, p := range []string{keep, gone} {
+		var b bytes.Buffer
+		_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 300, 200)))
+		if err := os.WriteFile(p, b.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := thumbs.Mark() // the history is read with both
+	thumbs.Forget(gone)   // then one is deleted; its file is not Klip's and stays
+	warm(mark, []string{keep, gone})
+	if _, _, _, ok := thumbs.Load(keep, thumbSize); !ok {
+		t.Fatal("no thumbnail of the picture that stayed")
+	}
+	if _, _, _, ok := thumbs.Load(gone, thumbSize); ok {
+		t.Fatal("the deleted picture got a thumbnail back")
+	}
+}
+
 func TestSmallBitmapDoesNotReadHugeFiles(t *testing.T) {
 	dir := t.TempDir()
 	// A file of a format nobody can tell the size of beforehand: too big to be

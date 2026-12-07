@@ -120,13 +120,38 @@ func parse(data []byte) (header, error) {
 	return h, nil
 }
 
+// Source is a picture as it was before it was read for its thumbnail: Store
+// keeps the thumbnail only if the picture is still that one, and was not
+// forgotten since its thumbnail was asked for.
+type Source struct {
+	path        string
+	mark        uint64
+	size, mtime int64
+}
+
+// Begin notes src before it is read for its thumbnail. mark is what Mark
+// returned before src was found among the pictures (in the history), so that
+// a picture deleted since does not get a thumbnail back. false: src cannot be
+// read.
+func Begin(src string, mark uint64) (Source, bool) {
+	if src == "" {
+		return Source{}, false
+	}
+	st, err := os.Stat(src)
+	if err != nil || !st.Mode().IsRegular() {
+		return Source{}, false
+	}
+	return Source{path: filepath.Clean(src), mark: mark, size: st.Size(), mtime: st.ModTime().UnixNano()}, true
+}
+
 // Store keeps img, the thumbnail of src (whose own size is ow×oh), on disk.
-// It does nothing when thumbnails are not kept, src cannot be read, or img
-// is not a thumbnail of side; a thumbnail that cannot be written is made
-// again next time.
-func Store(src string, side int, img *image.RGBA, ow, oh int) {
+// It does nothing when thumbnails are not kept, img is not a thumbnail of
+// side, the picture changed since Begin (the pixels would be of another
+// picture), or the picture was forgotten since the mark Begin was given; a
+// thumbnail that cannot be written is made again next time.
+func Store(src Source, side int, img *image.RGBA, ow, oh int) {
 	d := folder()
-	if d == "" || src == "" || img == nil {
+	if d == "" || src.path == "" || img == nil {
 		return
 	}
 	b := img.Bounds()
@@ -134,11 +159,7 @@ func Store(src string, side int, img *image.RGBA, ow, oh int) {
 	if w <= 0 || h <= 0 || w > side || h > side {
 		return
 	}
-	st, err := os.Stat(src)
-	if err != nil || !st.Mode().IsRegular() {
-		return
-	}
-	path := filepath.Clean(src)
+	path := src.path
 	if len(path) > 0xffff {
 		return
 	}
@@ -147,9 +168,9 @@ func Store(src string, side int, img *image.RGBA, ow, oh int) {
 	out.WriteString(magic)
 	le := binary.LittleEndian
 	var buf [8]byte
-	le.PutUint64(buf[:], uint64(st.Size()))
+	le.PutUint64(buf[:], uint64(src.size))
 	out.Write(buf[:])
-	le.PutUint64(buf[:], uint64(st.ModTime().UnixNano()))
+	le.PutUint64(buf[:], uint64(src.mtime))
 	out.Write(buf[:])
 	for _, v := range []int{ow, oh, w, h} {
 		le.PutUint32(buf[:4], uint32(v))
@@ -173,9 +194,41 @@ func Store(src string, side int, img *image.RGBA, ow, oh int) {
 	}
 	_, werr := tmp.Write(out.Bytes())
 	cerr := tmp.Close()
-	if werr != nil || cerr != nil || os.Rename(tmp.Name(), fileOf(d, src, side)) != nil {
+	if werr != nil || cerr != nil || !publish(src, tmp.Name(), fileOf(d, path, side)) {
 		os.Remove(tmp.Name())
 	}
+}
+
+// publish puts the thumbnail written to tmp in its place, unless its picture
+// was forgotten or changed meanwhile. It holds forgetting off while it looks
+// and renames: a Forget comes either before, and the thumbnail is dropped,
+// or after, and removes it.
+func publish(src Source, tmp, dst string) bool {
+	gmu.Lock()
+	defer gmu.Unlock()
+	if gone[src.path] > src.mark {
+		return false
+	}
+	now, ok := Begin(src.path, src.mark)
+	if !ok || now.size != src.size || now.mtime != src.mtime {
+		return false
+	}
+	return os.Rename(tmp, dst) == nil
+}
+
+var (
+	gmu  sync.Mutex
+	gen  uint64            // how many times Forget was called
+	gone map[string]uint64 // the gen of the last Forget of each path
+)
+
+// Mark returns what to pass to Begin: call it before reading which pictures
+// to make thumbnails of. A picture forgotten after it gets no thumbnail made
+// for that reading.
+func Mark() uint64 {
+	gmu.Lock()
+	defer gmu.Unlock()
+	return gen
 }
 
 // Make shrinks img, the picture of src, and keeps the result as the list's
@@ -189,25 +242,44 @@ func Make(src string, img image.Image) {
 	if b.Dx()*b.Dy() > maxPixels {
 		return
 	}
-	Store(src, ListSide, Shrink(img, ListSide), b.Dx(), b.Dy())
+	s, ok := Begin(src, Mark())
+	if !ok {
+		return
+	}
+	Store(s, ListSide, Shrink(img, ListSide), b.Dx(), b.Dy())
 }
 
 // maxPixels matches the largest picture the list decodes for a thumbnail.
 const maxPixels = 40_000_000
 
 // Forget removes the thumbnails of src, whose picture was deleted: what was
-// copied must not stay behind in a picture of it.
+// copied must not stay behind in a picture of it. A thumbnail of src being
+// made, for a reading of the pictures marked before, is dropped too.
+//
+// It remembers each path it was given for as long as the program runs (a
+// path is a few dozen bytes; a run deletes thousands of pictures at most).
 func Forget(src string) {
-	d := folder()
-	if d == "" || src == "" {
+	if src == "" {
 		return
 	}
-	os.Remove(fileOf(d, src, ListSide)) // the only size kept on disk
+	gmu.Lock()
+	defer gmu.Unlock()
+	gen++
+	if gone == nil {
+		gone = map[string]uint64{}
+	}
+	gone[filepath.Clean(src)] = gen
+	if d := folder(); d != "" {
+		os.Remove(fileOf(d, src, ListSide)) // the only size kept on disk
+	}
 }
 
-// Sweep removes the thumbnails whose picture is gone or changed, and side
-// files a write left behind. It reads the start of each file only.
-func Sweep() {
+// Sweep removes the thumbnails whose picture is gone or changed, those of
+// pictures keep does not want (the history no longer has them; nil wants
+// all), and side files a write left behind. It reads the start of each file
+// only. A thumbnail it removes that is still wanted is made again when it is
+// shown.
+func Sweep(keep func(src string) bool) {
 	d := folder()
 	if d == "" {
 		return
@@ -227,36 +299,38 @@ func Sweep() {
 		if !strings.HasSuffix(e.Name(), ".kth") || !e.Type().IsRegular() {
 			continue
 		}
-		if !stillValid(p) {
+		if src, ok := stillValid(p); !ok || (keep != nil && !keep(src)) {
 			os.Remove(p)
 		}
 	}
 }
 
-func stillValid(p string) bool {
+// stillValid tells that the thumbnail in file p matches its picture, which
+// it returns.
+func stillValid(p string) (string, bool) {
 	f, err := os.Open(p)
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer f.Close()
 	head := make([]byte, headerLen+0xffff)
 	n, _ := io.ReadFull(f, head)
 	head = head[:n]
 	if len(head) < headerLen || string(head[:4]) != magic {
-		return false
+		return "", false
 	}
 	le := binary.LittleEndian
 	size, mtime := int64(le.Uint64(head[4:])), int64(le.Uint64(head[12:]))
 	ln := int(le.Uint16(head[36:]))
 	if len(head) < headerLen+ln {
-		return false
+		return "", false
 	}
 	src := string(head[headerLen : headerLen+ln])
 	if !strings.HasPrefix(filepath.Base(p), nameOf(src)+"-") {
-		return false
+		return "", false
 	}
 	st, err := os.Stat(src)
-	return err == nil && st.Mode().IsRegular() && st.Size() == size && st.ModTime().UnixNano() == mtime
+	return src, err == nil && st.Mode().IsRegular() && st.Size() == size && st.ModTime().UnixNano() == mtime
 }
 
 // Shrink cuts img down to fit maxSide (a picture that is smaller keeps its
