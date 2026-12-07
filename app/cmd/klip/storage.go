@@ -51,7 +51,7 @@ func (p *program) changeStorage() {
 	p.hide()
 	p.prefsWin.Hide()
 	p.stopShelf()
-	status := "正在停止采集和同步…"
+	status := ui.NewSignal("正在停止采集和同步…")
 	progress := mygo.NewWindow(mygo.WindowOptions{Title: "迁移存储", Width: 420, Height: 140, UseContentSize: true, DisableResize: true, AlwaysOnTop: true, Content: ui.View(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(12)).Children(func() {
 			ui.Text("正在迁移存储位置").Style(s.FontSize(16))
@@ -75,7 +75,7 @@ func (p *program) changeStorage() {
 		err := p.app.StopForMigration(ctx)
 		if err == nil {
 			err = storage.Migrate(p.layout.Root, target, selection, func(done, total int) {
-				progress.Update(func() { status = fmt.Sprintf("正在复制并校验文件：%d / %d", done, total) })
+				progress.Update(func() { status.Set(fmt.Sprintf("正在复制并校验文件：%d / %d", done, total)) })
 			})
 		}
 		mygo.RunOnMain(func() {
