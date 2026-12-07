@@ -13,14 +13,17 @@ package netproxy
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
@@ -36,14 +39,19 @@ func Transport() *http.Transport {
 	return t
 }
 
-// RoundTripper is t (a Transport) that, when the script names several proxies
-// and the one it chose cannot be reached, sends the request again through the
-// next. Each try is the transport's own request through that proxy, so its
-// connections are kept under the proxy they are to.
+// RoundTripper is t (a Transport) that, when the script names several ways
+// (proxies, DIRECT) and the one it chose gives no connection (the proxy cannot
+// be reached, or refuses or drops the tunnel), sends the request again the
+// next way. Nothing of the request has left by then. Each try is the
+// transport's own request through that proxy, so its connections are kept
+// under the proxy they are to.
 func RoundTripper(t *http.Transport) http.RoundTripper { return failover{base: t, r: std} }
 
 // chosenKey is the context key of the proxy a try goes through.
 type chosenKey struct{}
+
+// direct is the choice of no proxy: a script's DIRECT.
+var direct = &url.URL{Scheme: "direct"}
 
 type failover struct {
 	base http.RoundTripper
@@ -73,15 +81,25 @@ func (f failover) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			try.Body = body
 		}
+		// Whether the try got its connection: until it does, the request has
+		// not been sent, and the next way is safe to take.
+		var got atomic.Bool
+		try = try.WithContext(httptrace.WithClientTrace(try.Context(), &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { got.Store(true) },
+		}))
 		resp, err := f.base.RoundTrip(try)
 		if err == nil {
 			return resp, nil
 		}
-		var op *net.OpError
-		if !errors.As(err, &op) || op.Op != "proxyconnect" || req.Context().Err() != nil {
+		// A certificate the server's name does not match is the server's,
+		// whichever way is taken.
+		var cert *tls.CertificateVerificationError
+		if got.Load() || req.Context().Err() != nil || errors.As(err, &cert) {
 			return nil, err
 		}
-		f.r.markBad(p)
+		if p != direct {
+			f.r.markBad(p)
+		}
 		last = err
 	}
 	return nil, last
@@ -99,7 +117,7 @@ const (
 	pacFor      = 5 * time.Minute  // a script's answer for an address is kept this long
 	pacErrFor   = time.Minute      // and its failure this long
 	pacKept     = 256              // answers kept at most
-	badFor      = 2 * time.Minute  // a script's proxy that could not be reached is passed over this long
+	badFor      = 2 * time.Minute  // a script's proxy that gave no connection is passed over this long
 )
 
 type pacAnswer struct {
@@ -170,6 +188,9 @@ func excluded(list string, u *url.URL) bool {
 // chose, or else the first choice.
 func (r *resolver) proxyFunc(req *http.Request) (*url.URL, error) {
 	if p, ok := req.Context().Value(chosenKey{}).(*url.URL); ok {
+		if p == direct {
+			return nil, nil
+		}
 		return p, nil
 	}
 	return r.proxy(req)
@@ -178,7 +199,7 @@ func (r *resolver) proxyFunc(req *http.Request) (*url.URL, error) {
 // proxy is the proxy for req: the first of its choices.
 func (r *resolver) proxy(req *http.Request) (*url.URL, error) {
 	c, err := r.choices(req)
-	if err != nil || len(c) == 0 {
+	if err != nil || len(c) == 0 || c[0] == direct {
 		return nil, err
 	}
 	return c[0], nil
@@ -306,13 +327,17 @@ func (r *resolver) keep(key string, a pacAnswer) {
 	r.pacs[key] = a
 }
 
-// order is a script's list ("host:port;host2:port", in order of preference,
-// "" for DIRECT) as the proxies to try: the ones that have not lately failed
-// to be reached first, each kind in the script's order.
+// order is a script's list ("host:port;host2:port;DIRECT", in order of
+// preference, "" for DIRECT alone) as the ways to try: the ones that have not
+// lately failed to give a connection first, each kind in the script's order.
+// DIRECT is never passed over.
 func (r *resolver) order(list, scheme string) []*url.URL {
 	if strings.Contains(list, "=") {
 		p, _ := one(parseServer(list, scheme), nil)
 		return p
+	}
+	if strings.TrimSpace(list) == "" {
+		return nil
 	}
 	var fresh, failed []*url.URL
 	now := r.now()
@@ -321,6 +346,8 @@ func (r *resolver) order(list, scheme string) []*url.URL {
 	for _, e := range strings.FieldsFunc(list, func(r rune) bool { return r == ';' || r == ' ' || r == '\t' }) {
 		p := proxyURL(e, "http")
 		switch {
+		case strings.EqualFold(e, "DIRECT"):
+			fresh = append(fresh, direct)
 		case p == nil:
 		case now.Before(r.bad[proxyAddr(p)]):
 			failed = append(failed, p)
@@ -331,7 +358,7 @@ func (r *resolver) order(list, scheme string) []*url.URL {
 	return append(fresh, failed...)
 }
 
-// markBad passes proxy p over for a while: it could not be reached.
+// markBad passes proxy p over for a while: it gave no connection.
 func (r *resolver) markBad(p *url.URL) {
 	now := r.now()
 	r.mu.Lock()

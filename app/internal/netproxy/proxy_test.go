@@ -445,3 +445,130 @@ func TestPACFailoverPerRequest(t *testing.T) {
 		}
 	}
 }
+
+// connectProxy is an HTTP proxy that tunnels every CONNECT to target.
+func connectProxy(t *testing.T, target string, hits *atomic.Int32) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "CONNECT only", http.StatusMethodNotAllowed)
+			return
+		}
+		hits.Add(1)
+		up, err := net.Dial("tcp", target)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			up.Close()
+			return
+		}
+		io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+		go func() { io.Copy(up, conn); up.Close() }()
+		io.Copy(conn, up)
+		conn.Close()
+	}))
+}
+
+// An https request whose first proxy refuses the tunnel (502) or drops it
+// goes through the next; the origin sees the request once.
+func TestPACFailoverConnect(t *testing.T) {
+	var served atomic.Int32
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, "origin %s", body)
+	}))
+	defer origin.Close()
+	refuses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "no route", http.StatusBadGateway)
+	}))
+	defer refuses.Close()
+	drops := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			c.Close()
+		}
+	}))
+	defer drops.Close()
+	var tunnels atomic.Int32
+	good := connectProxy(t, strings.TrimPrefix(origin.URL, "https://"), &tunnels)
+	defer good.Close()
+	host := func(s *httptest.Server) string { return strings.TrimPrefix(s.URL, "http://") }
+
+	for _, first := range []*httptest.Server{refuses, drops} {
+		r := &resolver{
+			envSet: func() bool { return false },
+			system: func() settings { return settings{PAC: "http://pac/"} },
+			pac:    func(string, *url.URL) (string, error) { return host(first) + ";" + host(good), nil },
+			now:    func() time.Time { return time.Unix(1, 0) },
+		}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.Proxy = r.proxyFunc
+		tr.TLSClientConfig = origin.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		tr.TLSClientConfig.ServerName = "example.com"
+		c := &http.Client{Transport: failover{base: tr, r: r}}
+		served.Store(0)
+		resp, err := c.Post("https://sync.test/upload", "text/plain", strings.NewReader("data"))
+		if err != nil {
+			t.Fatalf("first %s: %v", first.URL, err)
+		}
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		tr.CloseIdleConnections()
+		if string(got) != "origin data" || served.Load() != 1 {
+			t.Fatalf("first %s: %q, served %d", first.URL, got, served.Load())
+		}
+		if p, _ := r.proxy(req(t, "https://sync.test/")); p == nil || p.Host != host(good) {
+			t.Fatalf("first %s still first: %s", first.URL, str(p))
+		}
+	}
+}
+
+// A script's DIRECT after a proxy that gives no connection: the request goes
+// direct; DIRECT alone, or first, is no proxy.
+func TestPACDirectFallback(t *testing.T) {
+	dead, _ := net.Listen("tcp", "127.0.0.1:0")
+	a := dead.Addr().String()
+	dead.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "direct") }))
+	defer origin.Close()
+	list := a + "; DIRECT"
+	r := &resolver{
+		envSet: func() bool { return false },
+		system: func() settings { return settings{PAC: "http://pac/"} },
+		pac:    func(string, *url.URL) (string, error) { return list, nil },
+		now:    func() time.Time { return time.Unix(1, 0) },
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = r.proxyFunc
+	defer tr.CloseIdleConnections()
+	// The origin is on this machine: the request names it by another name,
+	// which only a direct dial is told the address of.
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "origin.test:80" {
+			addr = strings.TrimPrefix(origin.URL, "http://")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	c := &http.Client{Transport: failover{base: tr, r: r}}
+	resp, err := c.Get("http://origin.test/")
+	if err != nil {
+		t.Fatalf("no direct fallback: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(got) != "direct" {
+		t.Fatalf("got %q", got)
+	}
+	// The proxy failed: DIRECT comes first now, which is no proxy.
+	if p, err := r.proxy(req(t, "http://origin.test/")); p != nil || err != nil {
+		t.Fatalf("after the failure: %s %v", str(p), err)
+	}
+	for _, l := range []string{"DIRECT", "direct; " + a} {
+		list = l
+		if c := r.order(l, "http"); len(c) == 0 || c[0] != direct {
+			t.Fatalf("%q: %v", l, c)
+		}
+	}
+}
