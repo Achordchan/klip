@@ -93,7 +93,7 @@ func TestAuthErrorsAndTokens(t *testing.T) {
 
 func TestAccountCallsFallBackToOfficialServer(t *testing.T) {
 	c := New("")
-	if got := c.accountURL(); got != "https://maccy.baymaxgroup.com" {
+	if got := c.accountURL(); got != "https://klip.achord.cn" {
 		t.Errorf("%s", got)
 	}
 	if _, err := c.GetManifestJSON(bg, "t"); err != nil {

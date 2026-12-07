@@ -101,9 +101,11 @@ func TestSettingsMatchCSharpClass(t *testing.T) {
 		}
 	}
 
+	// The C# client's server was given up in 1.0.15: the C# address is the
+	// one LeaveOtherServer leaves, not this one.
 	d := csharp(t, "Services/ServerDefaults.cs")
-	if !strings.Contains(d, `OfficialSyncBaseUrl = "`+OfficialSyncBaseUrl+`"`) {
-		t.Error("OfficialSyncBaseUrl differs from ServerDefaults.cs")
+	if !strings.Contains(d, `OfficialSyncBaseUrl = "https://maccy.baymaxgroup.com"`) || OfficialSyncBaseUrl != "https://klip.achord.cn" {
+		t.Error("OfficialSyncBaseUrl: the C# client's is not the one given up, or this one is not the Cloudflare server")
 	}
 }
 

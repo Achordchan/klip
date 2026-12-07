@@ -14,8 +14,10 @@ import (
 )
 
 // Load reads the file. A missing or unreadable file gives the defaults, as
-// in the C# client; the error says why, for a log. The legacy sync address
-// is migrated, and written back when it changed.
+// in the C# client; the error says why, for a log. Settings written for
+// another sync server (before 1.0.15) lose their login and sync state
+// (LeaveOtherServer), and the legacy sync address is migrated; the file is
+// written back when either changed it.
 func Load(path string) (model.Settings, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -29,7 +31,8 @@ func Load(path string) (model.Settings, error) {
 	if err != nil {
 		return model.DefaultSettings(), err
 	}
-	if s.MigrateLegacySyncBaseUrl() {
+	left := s.LeaveOtherServer()
+	if s.MigrateLegacySyncBaseUrl() || left {
 		_ = Save(path, s)
 	}
 	return s, nil

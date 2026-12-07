@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -23,11 +24,14 @@ func readJSON(t *testing.T, b []byte) map[string]any {
 
 // A file written by the C# client loads, and what is saved reads the same:
 // every property, the nulls, and the property this version does not know.
+// (Its sync address is put to the current server's: the one it names was
+// given up, and is left as TestLeaveOldServer shows.)
 func TestCSharpFileRoundTrip(t *testing.T) {
 	orig, err := os.ReadFile("../../testdata/settings_csharp.json")
 	if err != nil {
 		t.Fatal(err)
 	}
+	orig = bytes.Replace(orig, []byte(`"https://maccy.baymaxgroup.com"`), []byte(`"`+model.OfficialSyncBaseUrl+`"`), 1)
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := os.WriteFile(path, orig, 0o644); err != nil {
 		t.Fatal(err)
@@ -58,6 +62,57 @@ func TestCSharpFileRoundTrip(t *testing.T) {
 		!strings.HasSuffix(string(saved), `"ShelfTriggerModifier":"Alt","FutureFlag":{"nested":[1,2,3]}}`) {
 		t.Errorf("shape: %s", saved)
 	}
+}
+
+// Settings of the server before 1.0.15 (a C# 1.0.10 file, as every client
+// up to 1.0.14 writes it): the login and the record of the last sync are that
+// server's and go; everything else stays, and the file is written back.
+func TestLeaveOldServer(t *testing.T) {
+	orig, err := os.ReadFile("../../testdata/settings_csharp.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AuthAccessToken != nil || s.AuthRefreshToken != nil || s.AuthIdToken != nil || s.AuthExpiresAtUnixMs != 0 || s.AuthUserEmail != nil {
+		t.Errorf("still signed in: %+v", s)
+	}
+	if s.SyncLastLocalFingerprint != nil || s.SyncLastRemoteVersion != nil || s.SyncLastRemoteUpdatedAt != nil || s.SyncLastRemoteSha256 != nil {
+		t.Errorf("the old server's sync state kept: %+v", s)
+	}
+	if s.NasAgentBaseUrl != model.OfficialSyncBaseUrl || s.Theme != "Dark" || s.MaxItems != 500 || s.ShelfTriggerModifier != "Alt" || s.Extra["FutureFlag"] == nil {
+		t.Errorf("the rest changed: %+v", s)
+	}
+	saved := readJSON(t, mustRead(t, path))
+	if saved["AuthRefreshToken"] != nil || saved["SyncLastRemoteVersion"] != nil || saved["NasAgentBaseUrl"] != model.OfficialSyncBaseUrl {
+		t.Errorf("not written back: %v", saved)
+	}
+
+	// A login of this server is kept.
+	cur := s
+	cur.AuthAccessToken, cur.AuthRefreshToken, cur.AuthUserEmail = model.Ptr("a"), model.Ptr("r"), model.Ptr("u@example.com")
+	cur.SyncLastRemoteVersion = model.Ptr("17")
+	if err := Save(path, cur); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := Load(path); model.Str(again.AuthRefreshToken) != "r" || model.Str(again.SyncLastRemoteVersion) != "17" {
+		t.Errorf("this server's login lost: %+v", again)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func TestDefaultsWhenMissingOrBroken(t *testing.T) {
@@ -106,7 +161,7 @@ func TestLegacySyncURLIsMigratedAndWritten(t *testing.T) {
 func TestMarshalOfDefaults(t *testing.T) {
 	// What new AppSettings() serializes to in C#.
 	want := `{"Theme":"System","StartWithWindows":false,"AuthAccessToken":null,"AuthRefreshToken":null,"AuthIdToken":null,` +
-		`"AuthExpiresAtUnixMs":0,"AuthUserEmail":null,"NasAgentBaseUrl":"https://maccy.baymaxgroup.com",` +
+		`"AuthExpiresAtUnixMs":0,"AuthUserEmail":null,"NasAgentBaseUrl":"https://klip.achord.cn",` +
 		`"SyncLastLocalFingerprint":null,"SyncLastRemoteVersion":null,"SyncLastRemoteUpdatedAt":null,"SyncLastRemoteSha256":null,` +
 		`"MaxItems":200,"MaxMegabytes":300,"CaptureText":true,"CaptureImages":true,"CaptureFiles":true,` +
 		`"CaptureFileExtensions":".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.txt,.md,.csv,.zip,.rar,.7z,.png,.jpg,.jpeg,.gif,.bmp,.webp",` +
