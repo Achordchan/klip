@@ -56,13 +56,13 @@ cd app && go test ./...
 | 库文件大小 | darwin-arm64 1.48MB，darwin-amd64 1.38MB，linux-amd64 1.40MB，windows-amd64 1.40MB，windows-arm64 1.27MB |
 | 对二进制的影响 | 纯 Go 的 modernc 约增加 5MB（只含快照读写的程序 7.0MB，纯标准库对照 1.8MB）；插件方式下库不进二进制，只多一个 1.3–1.5MB 的文件，代码部分很小。整个应用里 MyGo 本身已经在，所以净节省约 2MB 左右（估算，未用完整应用实测） |
 | 加载方式 | macOS / Linux：`dlopen`（Linux 加 `RTLD_DEEPBIND`，避免和 WebKit 的系统 SQLite 冲突）；Windows：`syscall.LoadLibrary` + `GetProcAddress`，调用走 `purego.SyscallN` |
-| 库的位置 | 依次找：环境变量 `MYGO_SQLITE_LIBRARY`、应用资源目录、可执行文件所在目录；都没有且未打包时，下载到用户缓存目录并校验 SHA-256；已打包的应用缺库会直接报错，不下载 |
+| 库的位置 | 依次找：环境变量 `MYGO_NATIVE_SQLITECORE`、应用资源目录、可执行文件所在目录；都没有且未打包时，下载到用户缓存目录并校验 SHA-256；已打包的应用缺库会直接报错，不下载 |
 | 支持的平台 | darwin/linux/windows 的 amd64 和 arm64。**不支持 32 位**：现在 C# 版的 `win-x86` 用户升级不了，需要确认是否还有这类用户 |
 | 性能 | 5000 条文本：导出 42ms（840KB），读取 18ms |
 
 要注意的限制：
-- **打包要带上库**：Windows 是 `mygo-sqlite3.dll`，macOS 是 `libmygo-sqlite3.dylib`。`mygo build` 会自动放进应用；我们自己的发布流程（升级 zip 的文件清单、Inno 安装包）要把它列进去，并且 `maccy-package.json` 里要有它的 sha256。
-- **首次运行测试需要联网**，下载库到 `~/Library/Caches/mygo/natives/`；CI 里可以预置或设置 `MYGO_SQLITE_LIBRARY`。
+- **打包要带上库**：Windows 是 `Sqlitecore.dll`，macOS 是 `libSqlitecore.dylib`（MyGo v0.11 起插件的 SQLite 是原生模块 Sqlitecore，清单在 `plugins/sqlite/internal/sqlitecore/mygo-plugin.json`；之前叫 `mygo-sqlite3`，Windows 升级时旧 dll 会被更新器按上一版清单删掉）。`mygo build` 会自动放进应用；我们自己的发布流程（升级 zip 的文件清单、Inno 安装包）要把它列进去，并且 `maccy-package.json` 里要有它的 sha256。
+- **首次运行测试需要联网**，下载库到 `~/Library/Caches/mygo/natives/`；CI 里可以预置或设置 `MYGO_NATIVE_SQLITECORE`。
 - 插件每次只执行一条语句，所以建表脚本在代码里按分号拆开，PRAGMA 单独执行；插件拒绝事务控制语句，批量写入用它的 `Transaction`（`BEGIN IMMEDIATE`）。
 - 插件依赖整个 `mygo` 包（取资源目录），所以数据层的单元测试也会链接 MyGo 核心；这对最终应用没有额外代价。
 
@@ -234,11 +234,11 @@ cd app && KLIP_REAL_CLIPBOARD=1 go test -count=1 -race ./internal/platform/
 
 **C# 版（1.0.10 及更早）**：不再通过它的自动更新升级（它读 Gitee 上的旧清单，仍停在 1.0.10）。用户下载安装包覆盖安装：`installer/klip.iss` 装完后删掉 `installer/legacy-csharp-files.json` 列出的 C# 程序文件（1.0.9、1.0.10 轻量包的文件清单）和 `maccy.exe`，用户数据不动。数据目录、注册表值名、互斥体 `maccy_mutex`、安装程序的 AppId 都没变。
 
-**发布**：在 GitHub 推送 tag `v<版本>`（与 `internal/version` 一致），`.github/workflows/release.yml` 在 Windows 上跑全部测试、`python tools/release_go.py release --version <版本> --notes-file docs/release-notes/v<版本>.md`（交叉编译 `Klip.exe`、下载并校验 `mygo-sqlite3.dll`、编 Inno 安装包、打 zip、写 `manifest.json`，都在 `artifacts/release/`），再跑 `tools/e2e_update.py`，最后用一次 `gh release create` 把安装包、zip、清单一起发出去。每个 PR 和 main 的推送也跑同样的构建和测试，只是不发布。
+**发布**：在 GitHub 推送 tag `v<版本>`（与 `internal/version` 一致），`.github/workflows/release.yml` 在 Windows 上跑全部测试、`python tools/release_go.py release --version <版本> --notes-file docs/release-notes/v<版本>.md`（交叉编译 `Klip.exe`、下载并校验 `Sqlitecore.dll`、编 Inno 安装包、打 zip、写 `manifest.json`，都在 `artifacts/release/`），再跑 `tools/e2e_update.py`，最后用一次 `gh release create` 把安装包、zip、清单一起发出去。每个 PR 和 main 的推送也跑同样的构建和测试，只是不发布。
 
 **端到端验证**（`tools/e2e_update.py`，CI 的 Windows 上每次都跑）：先把安装包静默装到一个“像装过 C# 版”的文件夹，检查 `Klip.exe` 装上、C# 文件删掉、用户数据还在；再把这份代码编成“已安装的版本”（清单地址指到本机，`-ldflags -X app.UpdateManifestURL=…`）和“下一个版本”，本机提供下一个版本的包和清单，无人操作地启动已安装的版本，等它自己更新：安装目录里的 `Klip.exe` 变成新版本、辅助程序记下已应用、新版本在运行、是安静启动的、读走了结果。
 
-**程序**：`Klip.exe` 约 13 MB（含 MyGo 的界面引擎），加 `mygo-sqlite3.dll` 1.4 MB；zip 约 6 MB。启动时在 Windows 上取命名互斥体 `maccy_mutex`（安装程序的 `AppMutex` 据此要求关闭正在运行的程序）。
+**程序**：`Klip.exe` 约 13 MB（含 MyGo 的界面引擎），加 `Sqlitecore.dll` 约 1.4 MB；zip 约 6 MB。启动时在 Windows 上取命名互斥体 `maccy_mutex`（安装程序的 `AppMutex` 据此要求关闭正在运行的程序）。
 
 **没有验证的**：Windows 上的任何真实运行——1.0.10 的 PowerShell 脚本吃这个包、辅助程序在 Windows 上等进程退出和重启、Inno 脚本的编译与覆盖安装（`[InstallDelete]` 的通配符）、`go-winres` 嵌入的图标在资源管理器里的样子（只验证了版本信息进了 exe）、未签名程序被 Defender/SmartScreen 拦不拦。这些都列在升级验证方案里，需要一台 Windows 虚拟机。Linux 没有轻量更新：检查更新照常，“立即更新”会给出发布页地址。macOS（1.0.13 起）是整包替换：后台下载 Mac zip、按签名清单的 sha256 校验、用 `ditto` 解压、核对 bundle id / 版本 / 签名；用户离开时（CoreGraphics 的空闲时间）退出，辅助程序把新 `Klip.app` 放到旧的旁边，用 APFS 的原子交换（`renamex_np RENAME_SWAP`）换进去，`open` 启动；交换前失败什么都不动，新版本打不开就换回去；旧包留在 `updates/backups/<版本>-<时间>/Klip.app`。代码在 `internal/update/bundle*.go`。
 

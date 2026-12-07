@@ -34,13 +34,14 @@ rm -rf "$STAGE"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 (cd "$ROOT/app" && CGO_ENABLED=0 GOOS=darwin GOARCH="$ARCH" go build -trimpath \
   -ldflags "-s -w -X klip/internal/version.Version=$VER $EXTRA_LDFLAGS" -o "$APP/Contents/MacOS/Klip" ./cmd/klip)
 
-# SQLite library MyGo's plugin loads; found next to the executable.
-LIB="$(cd "$ROOT/app" && go list -m -f '{{.Dir}}' github.com/egoist/mygo)/plugins/sqlite/mygo-plugin.json"
+# SQLite library MyGo's plugin loads (its native module Sqlitecore since
+# MyGo v0.11); found next to the executable.
+LIB="$(cd "$ROOT/app" && go list -m -f '{{.Dir}}' github.com/egoist/mygo)/plugins/sqlite/internal/sqlitecore/mygo-plugin.json"
 read -r NAME URL SHA < <(python3 - "$LIB" "$ARCH" <<'PY'
 import json,sys
 m=json.load(open(sys.argv[1])); k="darwin-"+sys.argv[2]
 for l in m["libraries"]:
-    if l["name"]=="mygo-sqlite3":
+    if l["name"]=="Sqlitecore":
         f=l["files"][k]; print(f["name"],f["url"],f["sha256"])
 PY
 )
