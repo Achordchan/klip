@@ -17,12 +17,16 @@ func TestShots(t *testing.T) {
 		t.Skip("set KLIP_SHOT=dir")
 	}
 	files := t.TempDir()
-	save := func(name string, m *Model, size int) {
+	save := func(name string, m *Model, size int, before ...func()) {
 		tt := ui.NewTester(m.View, float32(size), float32(size))
 		if os.Getenv("KLIP_DARK") == "1" {
 			tt.SetDark(true)
 		}
 		tt.Frame()
+		for _, f := range before {
+			f()
+			tt.Frame()
+		}
 		f, _ := os.Create(filepath.Join(dir, name+".png"))
 		defer f.Close()
 		png.Encode(f, tt.Image())
@@ -39,4 +43,15 @@ func TestShots(t *testing.T) {
 	stack.AddFiles([]string{file(t, files, "a.zip", 100), file(t, files, "b.zip", 200)})
 	stack.FoldStack()
 	save("stack", stack, CompactSize)
+	grid := New(&fakeHost{})
+	grid.AddFiles([]string{file(t, files, "季度报告.pdf", 3<<20)})
+	grid.ToggleExpanded()
+	save("one-grid", grid, ExpandedSize)
+	list := New(&fakeHost{})
+	list.AddFiles([]string{pngFile(t, files, "截图.png", 1920, 1080)})
+	list.ToggleExpanded()
+	list.ToggleView()
+	save("one-list", list, ExpandedSize)
+	over := New(&fakeHost{})
+	save("drop", over, CompactSize, func() { over.draggedOver().Set(true) })
 }

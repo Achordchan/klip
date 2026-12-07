@@ -3,6 +3,8 @@ package shelfwin
 import (
 	"slices"
 
+	"klip/internal/look"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -13,59 +15,67 @@ var dropOptions = transfer.DropOptions{
 	Operations: transfer.Copy,
 }
 
-// The look of ShelfWindow.axaml: a frosted light card whatever the theme is,
-// with translucent white pieces on it and black text of different strengths.
-// (Avalonia writes #AARRGGBB, MyGo #RRGGBBAA.)
+// The look of the shelf is the look of the other windows of Klip: the
+// colours of the palette, which follow the system's light or dark
+// appearance, an opaque frame with a hairline edge, bordered buttons, and
+// cards of files on it.
 var (
-	chromeBg    = s.Hex("#F2F2F2BF")
-	chromeEdge  = s.Hex("#FFFFFF40")
-	cardBg      = s.Hex("#FFFFFF66")
-	cardEdge    = s.Hex("#FFFFFF26")
-	pillBg      = s.Hex("#FFFFFF33")
-	pillHover   = s.Hex("#FFFFFF4A")
-	pillPressed = s.Hex("#FFFFFF22")
-	pillEdge    = s.Hex("#FFFFFF2A")
-	closeBg     = s.Hex("#FFFFFF2E")
-	textStrong  = s.Hex("#000000AA")
-	textSoft    = s.Hex("#00000066")
-	glyphColor  = s.Hex("#00000088")
-	pickBg      = s.Hex("#4DA3FF22")
-	pickEdge    = s.Hex("#4DA3FF66")
-	dropBg      = s.Hex("#4DA3FF22")
-	dropEdge    = s.Hex("#4DA3FF88")
-	dropText    = s.Hex("#000000CC")
+	col = look.Colors
+	// the blue of the palette, faint: a chosen file, files dragged over
+	tint = s.LightDark(s.Hex("#3B82F61A"), s.Hex("#3B82F62E"))
+	// the window under files dragged over it: opaque, to hide what is there
+	dropFill = s.LightDark(look.PaletteFor(false).Background.Mix(look.PaletteFor(false).Blue, 0.1),
+		look.PaletteFor(true).Background.Mix(look.PaletteFor(true).Blue, 0.16))
+)
+
+const (
+	inset    = 12  // the padding of the frame
+	gridCard = 184 // the side of the card of the one file in the grid
 )
 
 var (
-	chrome = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(14), s.Radius(18), s.Background(chromeBg),
-		s.BorderWidth(1), s.BorderColor(chromeEdge), s.Overflow(s.Clip))
-	// overlay covers the whole card, over its padding
-	overlay = s.Of(s.Position(s.Absolute), s.Left(-14), s.Right(-14), s.Top(-14), s.Bottom(-14))
-	glow    = s.Of(overlay, ui.GradientFill(ui.LinearGradient{From: s.Hex("#FFFFFF55"), To: s.Hex("#FFFFFF00"), Angle: 180}))
-	dropped = s.Of(overlay, s.Radius(18), s.Background(dropBg), s.BorderWidth(2), s.BorderColor(dropEdge), s.Align(s.Center), s.Justify(s.Center))
+	frame = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(inset), s.Radius(12), s.Background(col.Background),
+		s.BorderWidth(1), s.BorderColor(col.Border), s.Overflow(s.Clip))
+	// overlay covers the whole frame inside its edge (an absolute element is
+	// placed from the frame's edge, not from its padding)
+	overlay = s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0))
+	dropped = s.Of(overlay, s.Radius(11), s.Background(dropFill), s.BorderWidth(2), s.BorderColor(col.Blue),
+		s.Gap(8), s.Align(s.Center), s.Justify(s.Center))
 	centred = s.Of(s.Align(s.Center), s.Justify(s.Center))
 
-	closeLook = s.Of(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(28), s.Height(28), s.Radius(14),
-		s.Background(closeBg), s.BorderWidth(1), s.BorderColor(pillEdge), centred)
-	pillLook = s.Of(s.Height(28), s.Radius(14), s.Background(pillBg), s.BorderWidth(1), s.BorderColor(pillEdge), centred,
-		s.Hover(s.Background(pillHover)), s.Pressed(s.Background(pillPressed)))
-	pillText = s.Of(s.FontSize(12), s.TextColor(textStrong), s.SingleLine(true))
+	closeLook = s.Of(s.Position(s.Absolute), s.Top(inset+2), s.Right(inset), s.Width(28), s.Height(28), s.Radius(8), centred,
+		s.Hover(s.Background(col.Hover)), s.Pressed(s.Background(col.Pressed)))
+	icon14 = s.Of(s.Width(14), s.Height(14), s.TextColor(col.Muted))
 
-	handleLook = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(10), s.Radius(18), s.Background(cardBg),
-		s.BorderWidth(1), s.BorderColor(cardEdge), s.Align(s.Center), s.Justify(s.Center))
-	nameText  = s.Of(s.FontSize(12), s.TextColor(textStrong), s.SingleLine(true), s.Ellipsis("…"))
-	sizeText  = s.Of(s.FontSize(12), s.FontWeight(600), s.TextColor(textStrong))
-	titleText = s.Of(s.FontSize(11), s.TextColor(textSoft), s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(240))
-	metaText  = s.Of(s.FontSize(11), s.TextColor(textSoft), s.SingleLine(true), s.Ellipsis("…"))
+	// buttonLook is look.Button's, at the size of a caption
+	buttonLook = s.Of(s.Height(28), s.Padding(0, 12), s.Radius(6), s.BorderWidth(1), s.BorderColor(col.Border),
+		s.Background(col.Control), centred,
+		s.Hover(s.Background(col.Hover)), s.Pressed(s.Background(col.Pressed)))
+	buttonText = s.Of(s.FontSize(look.FontCaption), s.TextColor(col.Text), s.SingleLine(true))
 
-	itemLook = s.Of(s.Gap(10), s.Align(s.Center), s.Justify(s.Start), s.BorderWidth(1), s.Margin(0, 12, 12, 0))
+	titleText = s.Of(s.FontSize(look.FontTitle), s.FontWeight(s.Semibold), s.TextColor(col.Text),
+		s.SingleLine(true), s.Ellipsis("…"))
+	nameText = s.Of(s.FontSize(look.FontBody), s.TextColor(col.Text), s.SingleLine(true), s.Ellipsis("…"))
+	sizeText = s.Of(s.FontSize(look.FontBody), s.FontWeight(s.Semibold), s.TextColor(col.Text))
+	metaText = s.Of(s.FontSize(look.FontCaption), s.TextColor(col.Muted), s.SingleLine(true), s.Ellipsis("…"))
+	hintText = s.Of(s.FontSize(look.FontCaption), s.TextColor(col.Muted))
+	dropText = s.Of(s.FontSize(look.FontBody), s.FontWeight(s.Semibold), s.TextColor(col.Blue))
+
+	// the empty shelf: a dashed place to drop on, below the close button
+	emptyLook = s.Of(s.Width(s.Fill), s.Grow(1), s.MarginTop(36), s.Gap(8), s.Radius(look.CardRadius),
+		s.BorderWidth(1), s.BorderStyle(s.Dashed), s.BorderColor(col.Border), centred)
+
+	itemLook = s.Of(s.BorderWidth(1), s.Radius(look.CardRadius))
+	itemFace = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center),
+		s.Radius(look.CardRadius-1), s.Hover(s.Background(s.LightDark(s.Hex("#0000000A"), s.Hex("#FFFFFF0D")))))
 )
 
 // View is the window's content. It is made once and follows the fields
 // through changed.
 func (m *Model) View() {
-	ui.Current().Root().Style(s.Background(s.Transparent))
-	ui.Box().Style(chrome).DragWindow().
+	look.Apply(false)
+	ui.Current().Root().Style(s.Background(look.Backdrop(col.Background)))
+	ui.Column().Style(frame).DragWindow().
 		OnDataDragOver(func(_ transfer.Offer, over bool) {
 			m.draggedOver().Set(over && !m.draggingOut)
 		}).
@@ -80,18 +90,19 @@ func (m *Model) View() {
 		}).
 		Children(func() {
 			ui.DynamicOn(m.layout, func(l layout) {
-				if l.expanded {
+				switch {
+				case l.expanded:
 					m.expanded(l.list)
-				} else {
+				case l.empty:
+					empty()
+				default:
 					ui.Dynamic(m.compact)
 				}
 			})
-			// a soft light from the top, over the content (as 0.11 painted the
-			// absolute elements after the others)
-			ui.Box().Style(glow).PassThrough(true)
 			ui.Show(m.draggedOver(), func() {
 				ui.Column().Style(dropped).PassThrough(true).Children(func() {
-					ui.Text("松开以放入").Style(s.FontSize(12), s.FontWeight(600), s.TextColor(dropText))
+					ui.Icon(glyph(pathDrop)).Style(s.Width(22), s.Height(22), s.TextColor(col.Blue))
+					ui.Text("松开以放入").Style(dropText)
 				})
 			})
 			m.closeButton()
@@ -99,25 +110,34 @@ func (m *Model) View() {
 }
 
 // layout is what decides the shape of the window: folded or open, and, open,
-// a list of the files or a grid of the one.
-type layout struct{ expanded, list bool }
+// a list of the files or a grid of the one; folded, whether there is any.
+type layout struct{ expanded, list, empty bool }
 
 func (m *Model) layout() layout {
 	m.revision().Get()
-	return layout{m.Expanded, !m.Grid || len(m.Items) > 1}
+	return layout{m.Expanded, !m.Grid || len(m.Items) > 1, len(m.Items) == 0}
 }
 
-// closeButton is the × in the corner: a round pill of 28.
-func (m *Model) closeButton() {
-	ui.ButtonBase().Label("关闭").OnClick(m.Close).Style(closeLook).Children(func() {
-		ui.Text("×").Style(s.FontSize(18), s.TextColor(textStrong))
+// empty is the shelf with nothing on it: where to drop.
+func empty() {
+	ui.Column().Style(emptyLook).Children(func() {
+		ui.Icon(glyph(pathDrop)).Style(s.Width(22), s.Height(22), s.TextColor(col.Muted2))
+		ui.Text("拖入文件").Style(hintText)
 	})
 }
 
-// pill is a small round button of the header.
-func pill[V ui.StringValue](label V, w float32, onClick func()) {
-	ui.ButtonBase().Label(label).OnClick(onClick).Style(pillLook, s.Width(w)).Children(func() {
-		ui.Text(label).Style(pillText)
+// closeButton is the × in the corner, as in the About window.
+func (m *Model) closeButton() {
+	ui.ButtonBase().Label("关闭").OnClick(m.Close).Style(closeLook).Children(func() {
+		ui.Icon(glyph(pathClose)).Style(icon14)
+	})
+}
+
+// button is a small button of the shelf: look.Button at the size of a
+// caption.
+func button[V ui.StringValue](label V, onClick func()) {
+	ui.ButtonBase().Label(label).OnClick(onClick).Style(buttonLook).Children(func() {
+		ui.Text(label).Style(buttonText)
 	})
 }
 
@@ -125,7 +145,7 @@ func pill[V ui.StringValue](label V, w float32, onClick func()) {
 // Dynamic): it shows one file, or the newest of several.
 func (m *Model) compact() {
 	m.revision().Get()
-	handle := ui.Column().Style(handleLook)
+	handle := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(10), centred)
 	if m.Pinned && len(m.Items) > 0 {
 		// The whole shelf can be dragged out from here.
 		handle.DragDataFrom(func() transfer.Data { return m.dragData(m.AllPaths()) }, m.dragOptions())
@@ -135,14 +155,31 @@ func (m *Model) compact() {
 		case 0:
 		case 1:
 			m.icon(m.Items[0], 56)
-			ui.Text(m.Items[0].Name).Style(nameText, s.MaxWidth(190))
-			pill("展开", 40, m.ToggleExpanded) // the details and the choice of grid or list
+			ui.Text(m.Items[0].Name).Style(nameText, s.MaxWidth(180))
+			button("展开", m.ToggleExpanded) // the details and the choice of grid or list
 		default:
-			// A stack: the newest file and how many there are.
-			m.icon(m.Items[len(m.Items)-1], 56)
+			// A stack: the newest file on the cards of the others, and
+			// how many there are.
+			m.stack(m.Items[len(m.Items)-1])
 			ui.Text(m.TotalSize()).Style(sizeText)
-			pill(m.CountBadge(), 70, m.FoldStack)
+			button(m.CountBadge(), m.FoldStack)
 		}
+	})
+}
+
+// stack is the icon of the newest file on two cards, the others.
+func (m *Model) stack(top Item) {
+	const size = 56
+	card := func(off float32) {
+		ui.Box().Style(s.Position(s.Absolute), s.Left(off), s.Top(-off), s.Width(size), s.Height(size),
+			s.Radius(12), s.Background(col.Panel), s.BorderWidth(1), s.BorderColor(col.Border))
+	}
+	ui.Box().Style(s.Width(size), s.Height(size), s.MarginTop(8)).Children(func() {
+		card(8)
+		card(4)
+		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0)).Children(func() {
+			m.icon(top, size)
+		})
 	})
 }
 
@@ -154,33 +191,34 @@ func (m *Model) several() bool {
 
 func (m *Model) expanded(list bool) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(12)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.PaddingEnd(38)).Children(func() {
-			ui.Show(m.several, func() {
-				pill("折叠", 40, m.FoldStack)
-			}, func() {
-				pill("收起", 40, m.ToggleExpanded)
-			})
-			ui.Column().Style(s.Grow(1), s.Gap(2), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { m.revision().Get(); return m.TotalSize() }).Style(sizeText)
+		// the title, its actions, and room for the close button
+		ui.Row().Style(s.Width(s.Fill), s.Height(32), s.Gap(8), s.Align(s.Center), s.PaddingEnd(36)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 				ui.Text(func() string { m.revision().Get(); return m.Title() }).Style(titleText)
+				ui.Text(func() string { m.revision().Get(); return m.TotalSize() }).Style(metaText)
 			})
 			ui.Show(func() bool { return !m.several() }, func() {
-				pill(func() string {
+				button(func() string {
 					m.revision().Get()
 					if m.Grid {
 						return "列表"
 					}
 					return "网格"
-				}, 40, m.ToggleView)
+				}, m.ToggleView)
+			})
+			ui.Show(m.several, func() {
+				button("折叠", m.FoldStack)
+			}, func() {
+				button("收起", m.ToggleExpanded)
 			})
 		})
 
 		if !list {
 			ui.ScrollView().Style(s.Grow(1)).Children(func() {
-				ui.Row().Style(s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.PaddingTop(40)).Children(func() {
 					ui.DynamicOn(m.lone, func(f shelfFile) {
 						if f.Path != "" {
-							m.item(f, 210, 96)
+							m.item(f, true)
 						}
 					})
 				})
@@ -191,7 +229,7 @@ func (m *Model) expanded(list bool) {
 		// the list makes the visible ones only, and makes anew only the row of
 		// a file that changed (its icon come).
 		ui.List(m.files, func(f shelfFile) string { return f.Path }, func(f shelfFile, _ ui.ListRow) {
-			m.item(f, 0, 0)
+			m.item(f, false)
 		}).RowLabel(func(f shelfFile) string { return f.Name }).Style(s.Grow(1))
 	})
 }
@@ -247,29 +285,26 @@ func (m *Model) indexOf(path string) int {
 }
 
 // item is one file of the expanded shelf: a press chooses it (Ctrl adds), a
-// drag takes it, or all the chosen ones, out.
-func (m *Model) item(f shelfFile, w, h int) {
+// drag takes it, or all the chosen ones, out. Its being chosen shows in the
+// colours of its card, which follow it without making the card anew.
+// In the grid the one file is a big square card, in the list a row.
+func (m *Model) item(f shelfFile, grid bool) {
 	it := f.item()
-	grid := w > 0
-	pad, radius, tile := float32(10), float32(14), float32(34)
-	size := s.Width(s.Fill)
+	size := s.Of(s.Width(s.Fill), s.MarginBottom(6))
 	if grid {
-		pad, radius, tile = 12, 16, 44
-		size = s.Of(s.Width(float32(w)), s.Height(float32(h)))
+		size = s.Of(s.Width(gridCard), s.Height(gridCard))
 	}
-	look := s.Of(itemLook, s.Padding(pad), s.Radius(radius), size,
-		s.Background(func() s.Color {
+	pick := func(on, off s.Color) func() s.Color {
+		return func() s.Color {
 			if m.chosen(it.Path) {
-				return pickBg
+				return on
 			}
-			return cardBg
-		}),
-		s.BorderColor(func() s.Color {
-			if m.chosen(it.Path) {
-				return pickEdge
-			}
-			return cardEdge
-		}))
+			return off
+		}
+	}
+	look := s.Of(itemLook, size,
+		s.Background(pick(tint, col.Panel)),
+		s.BorderColor(pick(col.Blue, col.Border)))
 	ui.ButtonBase().Label(it.Name).
 		OnClick(func() {
 			m.Select(m.indexOf(it.Path), ui.Current().Modifiers()&ui.Ctrl != 0)
@@ -283,26 +318,48 @@ func (m *Model) item(f shelfFile, w, h int) {
 		}, m.dragOptions()).
 		Style(look).
 		Children(func() {
-			m.tile(it, tile)
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(it.Name).Style(nameText)
-				if meta := it.Meta(); meta != "" {
-					ui.Text(meta).Style(metaText)
-				}
+			// The light of the pointer is a wash on the card's colour,
+			// whichever it is: the attributes of a state are constants.
+			if grid {
+				ui.Column().Style(itemFace, s.Padding(14), s.Gap(4), s.Justify(s.Center)).Children(func() {
+					m.tile(it, 72)
+					ui.Text(it.Name).Style(nameText, s.MarginTop(8), s.MaxWidth(gridCard-28))
+					if meta := it.Meta(); meta != "" {
+						ui.Text(meta).Style(metaText, s.MaxWidth(gridCard-28))
+					}
+				})
+				return
+			}
+			ui.Row().Style(itemFace, s.Padding(8), s.Gap(10), s.Justify(s.Start)).Children(func() {
+				m.tile(it, 36)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(it.Name).Style(nameText)
+					if meta := it.Meta(); meta != "" {
+						ui.Text(meta).Style(metaText)
+					}
+				})
 			})
 		})
 }
 
-// tile is the square of an item: the colour of its type, faint, under the
-// icon of the system.
-func (m *Model) tile(it Item, size float32) {
+// typeColors are the colour of an item's type, and that colour faint, for
+// a badge on a tint; the dark theme has the letters lighter.
+func typeColors(it Item) (ink, wash s.Color) {
 	r, g, b := it.TypeColor()
-	ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size/3.6), s.Background(s.RGBA(r, g, b, 0.18)), centred).Children(func() {
-		if it.Icon != nil {
-			ui.Image(it.Icon).Style(s.Width(size*0.82), s.Height(size*0.82))
-			return
-		}
-		ui.Text(it.Badge()).Style(s.FontWeight(700), s.FontSize(size/3.2), s.TextColor(glyphColor))
+	c := s.RGB(r, g, b)
+	return s.LightDark(c, c.Mix(s.RGB(255, 255, 255), 0.45)), s.LightDark(s.RGBA(r, g, b, 0.12), s.RGBA(r, g, b, 0.24))
+}
+
+// tile is the square of an item: the icon of the system, or the extension
+// on a faint square of the colour of its type.
+func (m *Model) tile(it Item, size float32) {
+	if it.Icon != nil {
+		ui.Image(it.Icon).Style(s.Width(size), s.Height(size))
+		return
+	}
+	ink, wash := typeColors(it)
+	ui.Box().Style(s.Width(size), s.Height(size), s.Radius(8), s.Background(wash), centred).Children(func() {
+		ui.Text(it.Badge()).Style(s.FontWeight(s.Bold), s.FontSize(size/3.6), s.TextColor(ink))
 	})
 }
 
@@ -314,7 +371,7 @@ func (m *Model) icon(it Item, size float32) {
 		return
 	}
 	r, g, b := it.TypeColor()
-	ui.Column().Style(s.Width(size), s.Height(size), s.Radius(10), s.Background(s.RGB(r, g, b)), centred).Children(func() {
+	ui.Column().Style(s.Width(size), s.Height(size), s.Radius(12), s.Background(s.RGB(r, g, b)), centred).Children(func() {
 		ui.Text(it.Badge()).Style(s.FontWeight(s.Bold), s.FontSize(size/4), s.TextColor(s.RGB(255, 255, 255)))
 	})
 }

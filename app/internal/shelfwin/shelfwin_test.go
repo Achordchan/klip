@@ -234,12 +234,12 @@ func (r *rig) click(s string, mods ...ui.Modifiers) {
 
 func TestViewEmptyAndClose(t *testing.T) {
 	r := newRig(t)
-	// An empty shelf is a bare card, as in the old window: the hint is the
-	// title of the opened one.
-	if r.tt.HasText("放置你的内容项") || !r.tt.HasText("×") {
+	// An empty shelf shows where to drop, not the title of the opened one,
+	// and the close button in the corner.
+	if r.tt.HasText("放置你的内容项") || !r.tt.HasText("拖入文件") || !r.tt.HasText("关闭") {
 		t.Fatalf("%q", r.tt.Texts())
 	}
-	r.click("×")
+	r.click("关闭")
 	if r.h.closed != 1 || len(r.m.Items) != 0 || r.m.Pinned {
 		t.Fatalf("closed %d", r.h.closed)
 	}
