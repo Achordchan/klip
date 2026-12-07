@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"klip/internal/model"
-	"klip/internal/panel"
 )
 
 // Manager owns the preview window: made when first needed, then shown, moved
@@ -29,9 +28,11 @@ type Manager struct {
 	// the focus went back to the panel, or out of Klip. May be nil.
 	Blurred func()
 
-	// decode reads a picture cut down to a size (panel.ScaledBitmap when
-	// nil), and onMain runs on the UI thread (mygo.RunOnMain when nil).
-	decode func(path string, max int) (*ui.Bitmap, int, int)
+	// Decode reads a picture cut down to a size, with the picture's own size
+	// (panel.ScaledBitmap); nil: pictures are not shown.
+	Decode func(path string, max int) (*ui.Bitmap, int, int)
+
+	// onMain runs on the UI thread (mygo.RunOnMain when nil).
 	onMain func(func())
 
 	mu    sync.Mutex
@@ -46,6 +47,8 @@ type Manager struct {
 	failed   string
 	iconBusy bool
 	icons    map[string]*ui.Bitmap
+	// iconPath is the program of the item shown, whose icon the window wants.
+	iconPath string
 }
 
 func (mg *Manager) runOnMain(f func()) {
@@ -109,12 +112,8 @@ func (mg *Manager) Show(it model.Item, anchor Rect) {
 		}
 		var bm *ui.Bitmap
 		var pw, ph int
-		if it.Kind == model.KindImage {
-			decode := mg.decode
-			if decode == nil {
-				decode = panel.ScaledBitmap
-			}
-			bm, pw, ph = decode(model.Str(it.ImageFilePath), maxPicture)
+		if it.Kind == model.KindImage && mg.Decode != nil {
+			bm, pw, ph = mg.Decode(model.Str(it.ImageFilePath), maxPicture)
 		}
 		mg.mu.Lock()
 		current = mg.wanted(seq)
@@ -156,10 +155,18 @@ func (mg *Manager) present(it model.Item, bm *ui.Bitmap, pw, ph int, meta string
 				SaveAs: mg.saveImageAs,
 			}
 		}
-		mg.model.Item, mg.model.Bitmap, mg.model.Width, mg.model.Height = it, bm, pw, ph
-		mg.model.MetaLine = meta
+		m := mg.model
 		path := strings.TrimSpace(model.Str(it.SourceAppPath))
-		mg.model.icon = mg.icons[path]
+		icon := mg.icons[path]
+		// The fields are the window's: they change on its thread (Update),
+		// or before the window is made.
+		show := func() {
+			m.Item, m.Bitmap, m.Width, m.Height = it, bm, pw, ph
+			m.MetaLine = meta
+			m.SetIcon(icon)
+			m.Refresh()
+		}
+		mg.iconPath = path
 		mg.loadIcon(path)
 		mg.id = it.ID
 		w, h := Size(it, pw, ph)
@@ -167,6 +174,7 @@ func (mg *Manager) present(it model.Item, bm *ui.Bitmap, pw, ph int, meta string
 		wa := d.WorkArea
 		x, y, w, h := Place(anchor, w, h, Rect{wa.X, wa.Y, wa.Width, wa.Height})
 		if mg.win == nil {
+			show()
 			mg.win = mygo.NewWindow(mygo.WindowOptions{
 				Title:         "Klip 预览",
 				Panel:         true, // never takes the focus from the main window
@@ -192,11 +200,12 @@ func (mg *Manager) present(it model.Item, bm *ui.Bitmap, pw, ph int, meta string
 					mg.Blurred()
 				}
 			})
+		} else {
+			mg.win.Update(show)
 		}
 		mg.win.SetSize(w, h)
 		mg.win.SetPosition(x, y)
 		mg.win.ShowInactive()
-		mg.win.Update(func() {})
 	})
 }
 
@@ -228,7 +237,7 @@ func (mg *Manager) hide(seq int) {
 			mg.win.Hide()
 		}
 		if mg.model != nil {
-			mg.model.over, mg.model.wasOver = false, false
+			mg.model.over.Store(false)
 		}
 		hidden := mg.Hidden
 		mg.mu.Unlock()

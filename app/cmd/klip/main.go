@@ -200,7 +200,7 @@ func (p *program) ready() {
 	// while it was not running, and make the ones the list has not got yet.
 	time.AfterFunc(5*time.Second, p.model.TidyThumbnails)
 	p.about = &aboutwin.Manager{Version: host{p}.Version(), Quitting: p.quitting.Load}
-	p.preview = &previewwin.Manager{IconOf: appIcon, Left: p.model.PreviewLeft, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
+	p.preview = &previewwin.Manager{Decode: panel.ScaledBitmap, IconOf: appIcon, Left: p.model.PreviewLeft, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
 
 	// The window of the .NET client: 360x620, a bare rounded box.
 	p.win = mygo.NewWindow(mygo.WindowOptions{

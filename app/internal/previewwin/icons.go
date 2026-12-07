@@ -29,15 +29,10 @@ func (mg *Manager) loadIcon(path string) {
 				mg.icons = make(map[string]*ui.Bitmap)
 			}
 			mg.icons[path] = icon
-			if mg.model != nil {
-				current := ""
-				if mg.model.Item.SourceAppPath != nil {
-					current = *mg.model.Item.SourceAppPath
-				}
-				if current == path {
-					mg.model.icon = icon
+			if m := mg.model; m != nil {
+				if current := mg.iconPath; current == path {
 					if mg.win != nil {
-						mg.win.Update(func() {})
+						mg.win.Update(func() { m.SetIcon(icon) })
 					}
 				} else {
 					mg.loadIcon(current)
