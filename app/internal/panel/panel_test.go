@@ -18,6 +18,7 @@ import (
 	"klip/internal/history"
 	"klip/internal/model"
 	"klip/internal/paths"
+	"klip/internal/thumbs"
 )
 
 func ti(id, text string) model.Item {
@@ -708,6 +709,37 @@ func TestThumbnailsAreSmallAndMadeInTheBackground(t *testing.T) {
 	if w, h := bm.Size(); w > thumbSize || h > thumbSize || w < 10 {
 		t.Fatalf("thumbnail is %dx%d, want it cut down to fit %d", w, h, thumbSize)
 	}
+}
+
+func TestThumbnailsAreKeptOnDiskForTheNextTime(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "thumbs")
+	thumbs.SetDir(dir)
+	defer thumbs.SetDir("")
+	path := filepath.Join(t.TempDir(), "pic.png")
+	var b bytes.Buffer
+	_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 800, 600)))
+	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(c *thumbCache) {
+		done := make(chan struct{}, 4)
+		c.get(path, func() { done <- struct{}{} })
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the thumbnail was never made")
+		}
+		if c.get(path, nil) == nil {
+			t.Fatal("no thumbnail")
+		}
+	}
+	var first thumbCache
+	wait(&first)
+	if _, ow, oh, ok := thumbs.Load(path, thumbSize); !ok || ow != 800 || oh != 600 {
+		t.Fatalf("not kept on disk: %v %dx%d", ok, ow, oh)
+	}
+	var again thumbCache // the window opened again: memory is empty, the disk is not
+	wait(&again)
 }
 
 func TestSmallBitmapDoesNotReadHugeFiles(t *testing.T) {

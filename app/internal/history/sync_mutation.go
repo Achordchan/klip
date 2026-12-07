@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"klip/internal/model"
+	"klip/internal/thumbs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,6 +100,7 @@ func (s *Service) RemoveFiles(files []string) error {
 			if err = os.Remove(p); err != nil && first == nil {
 				first = err
 			}
+			thumbs.Forget(p)
 		}
 	}
 	return first

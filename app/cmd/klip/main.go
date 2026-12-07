@@ -29,6 +29,7 @@ import (
 	"klip/internal/previewwin"
 	"klip/internal/shelf"
 	"klip/internal/shelfwin"
+	"klip/internal/thumbs"
 	"klip/internal/update"
 	"klip/internal/updatewin"
 	"klip/internal/version"
@@ -157,6 +158,7 @@ func (p *program) ready() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	thumbs.SetDir(thumbDir())
 	p.app, err = app.New(app.Config{
 		Layout:     layout,
 		Clipboard:  platform.Clipboard{},
@@ -194,6 +196,12 @@ func (p *program) ready() {
 	})
 	p.model = panel.New(p.app.History, host{p})
 	p.model.Redraw = p.redraw
+	// Once the program has settled: drop the thumbnails of pictures that went
+	// while it was not running, and make the ones the list has not got yet.
+	time.AfterFunc(5*time.Second, func() {
+		thumbs.Sweep()
+		p.model.WarmThumbnails()
+	})
 	p.about = &aboutwin.Manager{Version: host{p}.Version(), Quitting: p.quitting.Load}
 	p.preview = &previewwin.Manager{IconOf: appIcon, Left: p.model.PreviewLeft, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
 
@@ -748,4 +756,23 @@ func (p *program) beforeQuit(e *mygo.QuitEvent) {
 func (p *program) quitForUpdate() {
 	p.quitConfirmed.Store(true)
 	mygo.App.Quit()
+}
+
+// thumbDir is where the thumbnails of the list are kept: the user's cache
+// folder, as they can always be made again; the test's folder under an
+// end-to-end test. On Windows the cache folder is %LocalAppData%, where
+// Klip\ is the program's own folder, which the installer and the updater
+// manage: the thumbnails stay out of it.
+func thumbDir() string {
+	if paths.TestRoot != "" {
+		return filepath.Join(paths.TestRoot, "thumbs")
+	}
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		return filepath.Join(base, "KlipCache", "thumbs")
+	}
+	return filepath.Join(base, "Klip", "thumbs")
 }
