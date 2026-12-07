@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"klip/internal/netproxy"
 )
 
 // CurrentRuntime is the runtime id of this program as the manifest names it:
@@ -121,9 +123,9 @@ func (c *Client) http() *http.Client {
 
 // defaultHTTP waits for the answer to a request for at most 30 s; how long a
 // transfer may take is limited by the callers (a manifest try has its own
-// timeout, a download an idle timer).
+// timeout, a download an idle timer). It goes through the system's proxy.
 var defaultHTTP = func() *http.Client {
-	t := http.DefaultTransport.(*http.Transport).Clone()
+	t := netproxy.Transport()
 	t.ResponseHeaderTimeout = 30 * time.Second
 	return &http.Client{Transport: t}
 }()
