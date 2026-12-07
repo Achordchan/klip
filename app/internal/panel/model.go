@@ -216,11 +216,11 @@ func (m *Model) now() time.Time {
 }
 
 // after runs fn d from now, on the window's thread, unless cancelled; not
-// before the view is made.
+// before the view is made, when it does nothing and returns nil.
 func (m *Model) after(d time.Duration, fn func()) (cancel func()) {
 	c := m.ctx.Load()
 	if c == nil {
-		return func() {}
+		return nil
 	}
 	return c.After(d, fn)
 }
@@ -315,11 +315,26 @@ func (m *Model) ShowToast(msg string) {
 	if m.toastCancel != nil {
 		m.toastCancel()
 	}
-	m.toastCancel = m.after(toastFor, func() {
+	m.toastCancel = nil
+	m.armToast()
+	m.changed()
+}
+
+// armToast has the toast go at toastUntil. A toast put up before the view
+// was made has no timer yet: the view arms it as it is made.
+func (m *Model) armToast() {
+	if m.toast == "" || m.toastCancel != nil {
+		return
+	}
+	left := m.toastUntil.Sub(m.now())
+	if left <= 0 {
+		m.toast = ""
+		return
+	}
+	m.toastCancel = m.after(left, func() {
 		m.toast, m.toastCancel = "", nil
 		m.changed()
 	})
-	m.changed()
 }
 
 // Reset is for each time the panel is shown: no query, the list of all the

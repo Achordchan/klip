@@ -1198,3 +1198,23 @@ func TestHoverFollowsTheListScrolledUnderAStillPointer(t *testing.T) {
 		t.Fatalf("the preview %q is not of the row under the pointer (%v %+v)", got, ok, under)
 	}
 }
+
+// A toast put up before the window was ever shown, the window opened before
+// its time is up: it shows, then goes when its time is up.
+func TestToastBeforeTheViewStillGoes(t *testing.T) {
+	h := history.NewService(paths.Layout{Root: t.TempDir()})
+	m := New(h, &fakeHost{})
+	m.Now = func() time.Time { return time.Unix(1_000_000, 0) } // the Tester's clock as it starts
+	m.ShowToast("请先登录")
+	m.Now = nil
+	tt := ui.NewTester(m.View, w, hgt)
+	m.Opened()
+	tt.Frame()
+	if !tt.HasText("请先登录") {
+		t.Fatalf("the toast is gone too soon: %q", tt.Texts())
+	}
+	tt.Advance(toastFor)
+	if tt.HasText("请先登录") {
+		t.Fatal("the toast stays")
+	}
+}

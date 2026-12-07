@@ -31,6 +31,7 @@ var (
 func (m *Model) View() {
 	c := ui.Current()
 	m.ctx.Store(c)
+	m.armToast() // one put up before now
 	look.Apply(false)
 	c.Root().Style(s.Background(look.Backdrop(pal.Background)))
 	m.keys()
