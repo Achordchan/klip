@@ -4,9 +4,9 @@
 // request of Klip went straight past it and timed out where the direct way
 // is blocked.
 //
-// The order: a proxy set in the environment wins, as for any Go program; then
-// the system's automatic configuration script (PAC), then its fixed proxy with
-// its bypass list. "Automatically detect settings" (WPAD) is not followed: it
+// The order: a proxy set in the environment wins, as for any Go program, and
+// so does its NO_PROXY, set alone too; then the system's automatic
+// configuration script (PAC), then its fixed proxy with its bypass list. "Automatically detect settings" (WPAD) is not followed: it
 // would make every request wait for a discovery that most networks do not
 // answer. A loopback address never goes through a proxy.
 package netproxy
@@ -21,15 +21,20 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/http/httpproxy"
 )
 
 // Func is the Proxy of an http.Transport: the proxy for req, nil for none.
 func Func(req *http.Request) (*url.URL, error) { return std.proxy(req) }
 
-// Transport is http.DefaultTransport with Func as its proxy.
+// Transport is http.DefaultTransport with Func as its proxy, and a dialer that
+// goes on to the script's next proxy when the one it named cannot be reached.
 func Transport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = Func
+	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	t.DialContext = std.dial(d.DialContext)
 	return t
 }
 
@@ -45,6 +50,7 @@ const (
 	pacFor      = 5 * time.Minute  // a script's answer for an address is kept this long
 	pacErrFor   = time.Minute      // and its failure this long
 	pacKept     = 256              // answers kept at most
+	badFor      = 2 * time.Minute  // a script's proxy that could not be reached is passed over this long
 )
 
 type pacAnswer struct {
@@ -62,9 +68,10 @@ type pacRun struct {
 }
 
 type resolver struct {
-	envSet func() bool
-	env    func(*http.Request) (*url.URL, error)
-	system func() settings
+	envSet  func() bool
+	env     func(*http.Request) (*url.URL, error)
+	noProxy func() string // the environment's NO_PROXY
+	system  func() settings
 	// pac runs the script at pacURL for u: the proxies it names ("host:port;
 	// host2:port"), or "" to go direct.
 	pac func(pacURL string, u *url.URL) (string, error)
@@ -75,9 +82,14 @@ type resolver struct {
 	readAt  time.Time
 	pacs    map[string]pacAnswer
 	running map[string]*pacRun
+	// The proxies a script named, by address ("host:port"): the ones after
+	// each in its list, and until when one that could not be reached is
+	// passed over.
+	after map[string][]string
+	bad   map[string]time.Time
 }
 
-var std = &resolver{envSet: envSet, env: http.ProxyFromEnvironment, system: systemSettings, pac: systemPAC, now: time.Now}
+var std = &resolver{envSet: envSet, env: http.ProxyFromEnvironment, noProxy: noProxy, system: systemSettings, pac: systemPAC, now: time.Now}
 
 // envSet says whether the environment names a proxy.
 func envSet() bool {
@@ -89,6 +101,24 @@ func envSet() bool {
 	return false
 }
 
+// noProxy is the environment's NO_PROXY.
+func noProxy() string {
+	if v := os.Getenv("NO_PROXY"); v != "" {
+		return v
+	}
+	return os.Getenv("no_proxy")
+}
+
+// excluded says whether NO_PROXY (list) sends u direct, as Go reads it.
+func excluded(list string, u *url.URL) bool {
+	if list == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	c := httpproxy.Config{HTTPProxy: "http://proxy.invalid", HTTPSProxy: "http://proxy.invalid", NoProxy: list}
+	p, err := c.ProxyFunc()(u)
+	return err == nil && p == nil
+}
+
 func (r *resolver) proxy(req *http.Request) (*url.URL, error) {
 	u := req.URL
 	host := u.Hostname()
@@ -98,6 +128,9 @@ func (r *resolver) proxy(req *http.Request) (*url.URL, error) {
 	if r.envSet() {
 		return r.env(req)
 	}
+	if r.noProxy != nil && excluded(r.noProxy(), u) {
+		return nil, nil
+	}
 	s := r.settings()
 	if s.PAC != "" && r.pac != nil {
 		list, err := r.runPAC(req.Context(), s.PAC, u)
@@ -105,7 +138,7 @@ func (r *resolver) proxy(req *http.Request) (*url.URL, error) {
 			if list == "" {
 				return nil, nil
 			}
-			return parseServer(list, u.Scheme), nil
+			return r.pick(list, u.Scheme), nil
 		}
 		if cerr := req.Context().Err(); cerr != nil {
 			return nil, cerr
@@ -200,6 +233,99 @@ func (r *resolver) keep(key string, a pacAnswer) {
 		}
 	}
 	r.pacs[key] = a
+}
+
+// pick is the proxy of a script's list ("host:port;host2:port", in order of
+// preference) to use: the first that has not lately failed to be reached, or
+// the first of all when each has. The list is kept, so that dial can go on to
+// the next when this one cannot be reached.
+func (r *resolver) pick(list, scheme string) *url.URL {
+	if strings.Contains(list, "=") {
+		return parseServer(list, scheme)
+	}
+	var all []*url.URL
+	for _, e := range strings.FieldsFunc(list, func(r rune) bool { return r == ';' || r == ' ' || r == '\t' }) {
+		if p := proxyURL(e, "http"); p != nil {
+			all = append(all, p)
+		}
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	now := r.now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.after == nil {
+		r.after = map[string][]string{}
+	}
+	addrs := make([]string, len(all))
+	for i, p := range all {
+		addrs[i] = proxyAddr(p)
+	}
+	for i := range addrs {
+		r.after[addrs[i]] = addrs[i+1:]
+	}
+	for i, a := range addrs {
+		if !now.Before(r.bad[a]) {
+			return all[i]
+		}
+	}
+	return all[0]
+}
+
+// proxyAddr is the address the transport dials for proxy p.
+func proxyAddr(p *url.URL) string {
+	port := p.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443", "socks5": "1080"}[p.Scheme]
+	}
+	return net.JoinHostPort(p.Hostname(), port)
+}
+
+// dial wraps the transport's dialer: when a proxy a script named cannot be
+// reached, it is passed over for a while and the next ones of its list are
+// tried in its place, so the request goes on through a working one. A
+// script's proxies are all HTTP proxies (WinHTTP keeps no other kind), so
+// any of them takes the same exchange.
+func (r *resolver) dial(base func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := base(ctx, network, addr)
+		if err == nil || ctx.Err() != nil {
+			return c, err
+		}
+		for _, next := range r.failed(addr) {
+			if c2, err2 := base(ctx, network, next); err2 == nil {
+				return c2, nil
+			} else if ctx.Err() != nil {
+				return nil, err2
+			}
+			r.failed(next)
+		}
+		return c, err
+	}
+}
+
+// failed notes that addr could not be reached, if it is a script's proxy,
+// and gives the ones after it in its list that have not failed lately.
+func (r *resolver) failed(addr string) []string {
+	now := r.now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	after, ok := r.after[addr]
+	if !ok {
+		return nil
+	}
+	if r.bad == nil {
+		r.bad = map[string]time.Time{}
+	}
+	r.bad[addr] = now.Add(badFor)
+	var next []string
+	for _, a := range after {
+		if !now.Before(r.bad[a]) {
+			next = append(next, a)
+		}
+	}
+	return next
 }
 
 // loopback says whether host is this machine.

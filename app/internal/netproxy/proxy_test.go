@@ -3,6 +3,7 @@ package netproxy
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -304,5 +305,72 @@ func TestPACCacheBounded(t *testing.T) {
 	}
 	if n := len(r.pacs); n > pacKept {
 		t.Fatalf("%d answers kept", n)
+	}
+}
+
+// NO_PROXY counts set alone too: the hosts it names go direct, past the
+// system's proxy and script.
+func TestNoProxyAlone(t *testing.T) {
+	f := &fake{set: settings{Server: "127.0.0.1:7890", PAC: "http://pac/"}, pacList: "10.0.0.9:3128", now: time.Unix(1, 0)}
+	r := f.resolver()
+	r.noProxy = func() string { return "sync.corp.example,.lan" }
+	for _, s := range []string{"https://sync.corp.example/sync", "http://nas.lan/", "https://a.nas.lan/"} {
+		if u, err := r.proxy(req(t, s)); err != nil || u != nil {
+			t.Fatalf("%s: %s %v", s, str(u), err)
+		}
+	}
+	if f.pacCalls != 0 {
+		t.Fatalf("the script was asked about an excluded host")
+	}
+	if u, _ := r.proxy(req(t, "https://github.com/")); str(u) != "http://10.0.0.9:3128" {
+		t.Fatalf("not excluded: %s", str(u))
+	}
+}
+
+// A script's proxy that cannot be reached: the dial goes on to the next of
+// its list, which serves from then on, and the first is tried again later.
+func TestPACFailover(t *testing.T) {
+	dead, _ := net.Listen("tcp", "127.0.0.1:0")
+	deadAddr := dead.Addr().String()
+	dead.Close()
+	live, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	go func() {
+		for {
+			c, err := live.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	f := &fake{set: settings{PAC: "http://pac/"}, pacList: deadAddr + "; " + live.Addr().String(), now: time.Unix(1, 0)}
+	r := f.resolver()
+	first, _ := r.proxy(req(t, "https://github.com/"))
+	if first == nil || first.Host != deadAddr {
+		t.Fatalf("first: %s", str(first))
+	}
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	c, err := r.dial(d.DialContext)(context.Background(), "tcp", deadAddr)
+	if err != nil {
+		t.Fatalf("no failover: %v", err)
+	}
+	if c.RemoteAddr().String() != live.Addr().String() {
+		t.Fatalf("dialed %s", c.RemoteAddr())
+	}
+	c.Close()
+	if u, _ := r.proxy(req(t, "https://github.com/")); u == nil || u.Host != live.Addr().String() {
+		t.Fatalf("after the failure: %s", str(u))
+	}
+	f.now = f.now.Add(badFor)
+	if u, _ := r.proxy(req(t, "https://github.com/x")); u == nil || u.Host != deadAddr {
+		t.Fatalf("tried again later: %s", str(u))
+	}
+	// An address no script named is dialed as it is.
+	if _, err := r.dial(d.DialContext)(context.Background(), "tcp", "127.0.0.1:1"); err == nil {
+		t.Fatal("a direct dial was redirected")
 	}
 }
