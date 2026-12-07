@@ -298,7 +298,7 @@ func (m *Model) row(c *ui.Context, p Palette, rows []model.Item, i int, hov **mo
 func (m *Model) imageCell(c *ui.Context, p Palette, it model.Item, text ui.Color) {
 	ui.Row(c).Grow(1).MinWidth(0).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Row(c).Size(36, 36).Radius(6).Background(p.Control).Clip().Children(func() {
-			if bm := m.thumbs.get(model.Str(it.ImageFilePath), m.Redraw); bm != nil {
+			if bm := m.thumbs.get(model.Str(it.ImageFilePath), m.rowsMark, m.Redraw); bm != nil {
 				ui.Image(c, bm).Size(36, 36).Fit(ui.Cover)
 			}
 		})

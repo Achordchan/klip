@@ -18,6 +18,7 @@ import (
 	"klip/internal/history"
 	"klip/internal/model"
 	"klip/internal/paths"
+	"klip/internal/thumbs"
 )
 
 func ti(id, text string) model.Item {
@@ -693,7 +694,7 @@ func TestThumbnailsAreSmallAndMadeInTheBackground(t *testing.T) {
 	}
 	done := make(chan struct{}, 1)
 	var c thumbCache
-	if c.get(path, func() { done <- struct{}{} }) != nil {
+	if c.get(path, thumbs.Mark(), func() { done <- struct{}{} }) != nil {
 		t.Fatal("the first look must not wait for the picture")
 	}
 	select {
@@ -701,12 +702,91 @@ func TestThumbnailsAreSmallAndMadeInTheBackground(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the thumbnail was never made")
 	}
-	bm := c.get(path, nil)
+	bm := c.get(path, thumbs.Mark(), nil)
 	if bm == nil {
 		t.Fatal("no thumbnail")
 	}
 	if w, h := bm.Size(); w > thumbSize || h > thumbSize || w < 10 {
 		t.Fatalf("thumbnail is %dx%d, want it cut down to fit %d", w, h, thumbSize)
+	}
+}
+
+func TestThumbnailsAreKeptOnDiskForTheNextTime(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "thumbs")
+	thumbs.SetDir(dir)
+	defer thumbs.SetDir("")
+	path := filepath.Join(t.TempDir(), "pic.png")
+	var b bytes.Buffer
+	_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 800, 600)))
+	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(c *thumbCache) {
+		done := make(chan struct{}, 4)
+		c.get(path, thumbs.Mark(), func() { done <- struct{}{} })
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the thumbnail was never made")
+		}
+		if c.get(path, thumbs.Mark(), nil) == nil {
+			t.Fatal("no thumbnail")
+		}
+	}
+	var first thumbCache
+	wait(&first)
+	if _, ow, oh, ok := thumbs.Load(path, thumbSize); !ok || ow != 800 || oh != 600 {
+		t.Fatalf("not kept on disk: %v %dx%d", ok, ow, oh)
+	}
+	var again thumbCache // the window opened again: memory is empty, the disk is not
+	wait(&again)
+}
+
+func TestWarmMakesNoThumbnailOfAPictureDeletedSince(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "thumbs")
+	thumbs.SetDir(dir)
+	defer thumbs.SetDir("")
+	keep, gone := filepath.Join(t.TempDir(), "keep.png"), filepath.Join(t.TempDir(), "gone.png")
+	for _, p := range []string{keep, gone} {
+		var b bytes.Buffer
+		_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 300, 200)))
+		if err := os.WriteFile(p, b.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := thumbs.Mark() // the history is read with both
+	thumbs.Forget(gone)   // then one is deleted; its file is not Klip's and stays
+	warm(mark, []string{keep, gone})
+	if _, _, _, ok := thumbs.Load(keep, thumbSize); !ok {
+		t.Fatal("no thumbnail of the picture that stayed")
+	}
+	if _, _, _, ok := thumbs.Load(gone, thumbSize); ok {
+		t.Fatal("the deleted picture got a thumbnail back")
+	}
+}
+
+func TestARowReadBeforeADeletionMakesNoThumbnail(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "thumbs")
+	thumbs.SetDir(dir)
+	defer thumbs.SetDir("")
+	path := filepath.Join(t.TempDir(), "pic.png")
+	var b bytes.Buffer
+	_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 300, 200)))
+	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rowsMark := thumbs.Mark() // the rows are read from the history
+	thumbs.Forget(path)       // a sync deletes the item; the file is not Klip's and stays
+	var c thumbCache
+	done := make(chan struct{}, 4)
+	c.get(path, rowsMark, func() { done <- struct{}{} }) // the stale row is drawn
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the thumbnail was never made")
+	}
+	if _, _, _, ok := thumbs.Load(path, thumbSize); ok {
+		t.Fatal("a row read before the deletion kept a thumbnail on disk")
 	}
 }
 

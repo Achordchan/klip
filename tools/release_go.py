@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Release pipeline of Klip (the Go program, 1.0.11 and later).
 
-It makes the program folder (Klip.exe and mygo-sqlite3.dll), the Inno Setup
+It makes the program folder (Klip.exe and Sqlitecore.dll), the Inno Setup
 installer, the light-update zip with its maccy-package.json, and the update
 manifest, all for a GitHub release (.github/workflows/release.yml uploads
 them): the installed versions read the manifest from the newest release.
@@ -74,16 +74,17 @@ def run(cmd: list[str], cwd: Path, env: dict | None = None) -> None:
 
 
 def sqlite_library(runtime: str) -> tuple[str, str, str]:
-    """(file name, url, sha256) of the SQLite library MyGo's plugin loads."""
+    """(file name, url, sha256) of the SQLite library MyGo's plugin loads: its
+    native module Sqlitecore since MyGo v0.11."""
     out = subprocess.run(["go", "list", "-m", "-f", "{{.Dir}}", "github.com/egoist/mygo"],
                          cwd=str(APP), capture_output=True, text=True, check=True).stdout.strip()
-    meta = json.loads((Path(out) / "plugins" / "sqlite" / "mygo-plugin.json").read_text(encoding="utf-8"))
+    meta = json.loads((Path(out) / "plugins" / "sqlite" / "internal" / "sqlitecore" / "mygo-plugin.json").read_text(encoding="utf-8"))
     key = "windows-" + GO_ARCH[runtime]
     for lib in meta["libraries"]:
-        if lib["name"] == "mygo-sqlite3":
+        if lib["name"] == "Sqlitecore":
             f = lib["files"][key]
             return f["name"], f["url"], f["sha256"]
-    raise RuntimeError("mygo-sqlite3 not listed in mygo-plugin.json")
+    raise RuntimeError("Sqlitecore not listed in mygo-plugin.json")
 
 
 def fetch_sqlite(runtime: str, dest_dir: Path, cache: Path) -> Path:
@@ -106,7 +107,7 @@ GENERATED_PACKAGE = re.compile(r"(?:maccy|Klip)-[^/]+-(?:" + "|".join(re.escape(
 
 # The program as built before 1.0.11 (maccy.exe) counts too: a folder an
 # earlier build of this checkout left is cleared as well.
-BUILD_OUTPUT = re.compile(r"Klip\.exe|maccy\.exe|maccy-package\.json|mygo-sqlite3[^/]*\.dll|" + GENERATED_PACKAGE.pattern)
+BUILD_OUTPUT = re.compile(r"Klip\.exe|maccy\.exe|maccy-package\.json|mygo-sqlite3[^/]*\.dll|Sqlitecore\.dll|" + GENERATED_PACKAGE.pattern)
 
 
 def check_disposable(publish_dir: Path) -> None:

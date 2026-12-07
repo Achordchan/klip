@@ -2,6 +2,7 @@ package history_test
 
 import (
 	"context"
+	"image"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"klip/internal/model"
 	"klip/internal/paths"
 	"klip/internal/syncer"
+	"klip/internal/thumbs"
 )
 
 // The history is what the syncer synchronizes.
@@ -505,5 +507,61 @@ func TestRemoveSelectedIsOneStep(t *testing.T) {
 	}
 	if got := r.svc.RemoveSelected(func([]model.Item) []model.Item { return nil }); got != nil || r.events.Load() != before+2 {
 		t.Fatalf("nothing chosen: %v, %d changes", got, r.events.Load()-before)
+	}
+}
+
+// A picture that no item shows any more leaves no thumbnail behind: what was
+// copied must not stay on disk in a small picture of it.
+func TestRemovingAnImageRemovesItsThumbnail(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "thumbs")
+	thumbs.SetDir(dir)
+	defer thumbs.SetDir("")
+	r := newRig(t)
+	keep, gone := r.image("hk"), r.image("hg")
+	r.svc.Add(keep)
+	r.svc.Add(gone)
+	for _, it := range []model.Item{keep, gone} {
+		src, ok := thumbs.Begin(*it.ImageFilePath, thumbs.Mark())
+		if !ok {
+			t.Fatal("begin")
+		}
+		thumbs.Store(src, thumbs.ListSide, image.NewRGBA(image.Rect(0, 0, 8, 8)), 8, 8)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.kth")); len(m) != 2 {
+		t.Fatalf("stored %v", m)
+	}
+	r.svc.Remove(gone.ID)
+	if _, _, _, ok := thumbs.Load(*gone.ImageFilePath, thumbs.ListSide); ok {
+		t.Fatal("the thumbnail of a removed picture stayed")
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.kth")); len(m) != 1 {
+		t.Fatalf("left %v", m)
+	}
+	r.svc.RemoveSelected(func(all []model.Item) []model.Item { return all }) // clear all
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.kth")); len(m) != 0 {
+		t.Fatalf("clearing left %v", m)
+	}
+}
+
+func TestSyncRemovalForgetsTheThumbnailOfAPictureAlreadyGone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "thumbs")
+	thumbs.SetDir(dir)
+	defer thumbs.SetDir("")
+	r := newRig(t)
+	it := r.image("hx")
+	src, ok := thumbs.Begin(*it.ImageFilePath, thumbs.Mark())
+	if !ok {
+		t.Fatal("begin")
+	}
+	thumbs.Store(src, thumbs.ListSide, image.NewRGBA(image.Rect(0, 0, 8, 8)), 8, 8)
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.kth")); len(m) != 1 {
+		t.Fatalf("stored %v", m)
+	}
+	os.Remove(*it.ImageFilePath) // deleted outside Klip while it runs
+	if err := r.svc.RemoveFiles([]string{*it.ImageFilePath}); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.kth")); len(m) != 0 {
+		t.Fatalf("the thumbnail of a picture already gone stayed: %v", m)
 	}
 }

@@ -3,10 +3,10 @@ package panel
 import (
 	"bytes"
 	"image"
-	"image/color"
-	"image/png"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,6 +22,7 @@ import (
 	"klip/internal/app"
 	"klip/internal/history"
 	"klip/internal/model"
+	"klip/internal/thumbs"
 )
 
 // Host is what the panel asks of the program around it.
@@ -113,6 +114,10 @@ type Model struct {
 	input  ui.Handle
 	dirty  atomic.Bool
 	last   string // query the rows were built for
+	// rowsMark is the thumbs.Mark taken before the rows were read from the
+	// history: a thumbnail asked for by a row is not kept if its picture
+	// was deleted since.
+	rowsMark uint64
 
 	dlg      *dialog
 	noteHand ui.Handle
@@ -220,6 +225,7 @@ func (m *Model) refresh() {
 	if cur := m.rows(); m.chosen >= 0 && m.chosen < len(cur) && m.last == m.query {
 		keep = cur[m.chosen].ID
 	}
+	m.rowsMark = thumbs.Mark()
 	m.all = Filter(m.History.Items(), m.query)
 	m.fav = Pinned(m.all)
 	m.last = m.query
@@ -378,21 +384,28 @@ func (m *Model) hovering(it *model.Item, rect ui.Rect) {
 // ---- thumbnails
 
 // thumbCache keeps small pictures of the rows in view. The pictures are made
-// in the background, one at a time, and cut down to the size they are drawn
-// at: a screenshot is never held in memory as a whole.
+// away from the UI thread: one kept on disk (package thumbs) is read in a
+// moment; one that is not is decoded from its file, a few at a time, and
+// kept on disk for next time. The rows asked for last go first, so that the
+// rows in view do not wait behind ones scrolled past.
 type thumbCache struct {
 	mu       sync.Mutex
 	failedAt map[string]time.Time
 	items    map[string]*ui.Bitmap // nil: could not be made
-	pending  map[string]bool
-	order    []string
-	slot     chan struct{} // one picture is decoded at a time
-	redraw   func()
+	used     map[string]uint64     // when each item was last asked for
+	clock    uint64
+	pending  map[string]uint64 // being made, with the thumbs.Mark of when it was asked for
+	quick    []string          // to look for on disk, a stack
+	slow     []string          // to decode, a stack
+	quickN   int               // goroutines working on quick
+	slowN    int               // and on slow
 }
 
 const (
-	thumbLimit = 64
-	thumbSize  = 72 // twice the 36 points it is drawn at, for sharp screens
+	// thumbLimit is how many thumbnails are kept in memory, about 20 KB each
+	// (all are cut down to thumbSize, those of MyGo's formats too).
+	thumbLimit = 512
+	thumbSize  = thumbs.ListSide
 	// thumbMaxPixels is the largest picture that is decoded for a thumbnail
 	// (an 8K screen is 33 million): decoding costs four bytes a pixel.
 	thumbMaxPixels = 40_000_000
@@ -402,59 +415,198 @@ const (
 	thumbMaxBytes        = 256 << 20
 	thumbMaxUnknownBytes = 32 << 20
 	// thumbMaxUnknownPixels is the largest picture of such a format that is
-	// kept: MyGo's bitmap cannot be cut down, so the cache would hold it whole
-	// (thumbLimit of them), and its size is only known once it is decoded.
+	// decoded: its size is only known once it is.
 	thumbMaxUnknownPixels = 2_000_000
+	// thumbQuickWorkers read thumbnails kept on disk; thumbSlowWorkers decode
+	// pictures, which takes a bitmap of the picture's full size each.
+	thumbQuickWorkers = 2
 )
 
+var thumbSlowWorkers = min(3, max(1, runtime.NumCPU()/2))
+
 // get returns the thumbnail, or nil while it is being made (the window is
-// redrawn when it is ready) or when the picture cannot be read.
-func (t *thumbCache) get(path string, redraw func()) *ui.Bitmap {
+// redrawn when it is ready) or when the picture cannot be read. mark is the
+// thumbs.Mark taken before path was read from the history.
+func (t *thumbCache) get(path string, mark uint64, redraw func()) *ui.Bitmap {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if bm, ok := t.items[path]; ok {
 		if bm != nil || time.Since(t.failedAt[path]) < 5*time.Second {
+			t.clock++
+			t.used[path] = t.clock
 			return bm
 		}
 		delete(t.items, path)
+		delete(t.used, path)
 	}
-	if t.pending[path] || path == "" {
+	if path == "" {
+		return nil
+	}
+	if _, ok := t.pending[path]; ok {
+		// asked for again: it is in view, so it goes before the others
+		t.quick = raise(t.quick, path)
+		t.slow = raise(t.slow, path)
 		return nil
 	}
 	if t.pending == nil {
-		t.pending = map[string]bool{}
-		t.slot = make(chan struct{}, 1)
+		t.pending = map[string]uint64{}
 	}
-	t.pending[path] = true
-	go t.make(path, redraw)
+	t.pending[path] = mark
+	t.quick = append(t.quick, path)
+	if t.quickN < thumbQuickWorkers {
+		t.quickN++
+		go t.work(redraw, false)
+	}
 	return nil
 }
 
-func (t *thumbCache) make(path string, redraw func()) {
-	t.slot <- struct{}{}
-	bm := smallBitmap(path)
-	<-t.slot
+// raise moves path, when it is in the stack, to its top.
+func raise(stack []string, path string) []string {
+	for i := len(stack) - 1; i >= 0; i-- {
+		if stack[i] == path {
+			if i != len(stack)-1 {
+				copy(stack[i:], stack[i+1:])
+				stack[len(stack)-1] = path
+			}
+			break
+		}
+	}
+	return stack
+}
+
+// work makes the thumbnails of a stack until it is empty: of quick, from the
+// copies on disk (a picture without one goes to slow), of slow, from the
+// pictures.
+func (t *thumbCache) work(redraw func(), slow bool) {
+	for {
+		t.mu.Lock()
+		stack := &t.quick
+		if slow {
+			stack = &t.slow
+		}
+		if len(*stack) == 0 {
+			if slow {
+				t.slowN--
+			} else {
+				t.quickN--
+			}
+			t.mu.Unlock()
+			return
+		}
+		path := (*stack)[len(*stack)-1]
+		*stack = (*stack)[:len(*stack)-1]
+		mark := t.pending[path]
+		t.mu.Unlock()
+
+		var bm *ui.Bitmap
+		if !slow {
+			img, _, _, ok := thumbs.Load(path, thumbSize)
+			if !ok {
+				t.mu.Lock()
+				t.slow = append(t.slow, path)
+				if t.slowN < thumbSlowWorkers {
+					t.slowN++
+					go t.work(redraw, true)
+				}
+				t.mu.Unlock()
+				continue
+			}
+			bm = ui.NewBitmap(img)
+		} else {
+			src, known := thumbs.Begin(path, mark) // before the picture is read
+			small, other, ow, oh := scaledImage(path, thumbSize)
+			if small != nil {
+				if known {
+					thumbs.Store(src, thumbSize, small, ow, oh)
+				}
+				bm = ui.NewBitmap(small)
+			} else {
+				bm = other
+			}
+		}
+		t.put(path, bm)
+		if redraw != nil {
+			redraw()
+		}
+	}
+}
+
+func (t *thumbCache) put(path string, bm *ui.Bitmap) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	delete(t.pending, path)
 	if t.items == nil {
 		t.items = map[string]*ui.Bitmap{}
+		t.used = map[string]uint64{}
 	}
 	t.items[path] = bm
+	t.clock++
+	t.used[path] = t.clock
 	if bm == nil {
 		if t.failedAt == nil {
 			t.failedAt = map[string]time.Time{}
 		}
 		t.failedAt[path] = time.Now()
 	}
-	t.order = append(t.order, path)
-	if len(t.order) > thumbLimit {
-		delete(t.items, t.order[0])
-		t.order = t.order[1:]
+	if len(t.items) > thumbLimit {
+		// the one not asked for the longest
+		oldest, at := "", uint64(0)
+		for p, u := range t.used {
+			if oldest == "" || u < at {
+				oldest, at = p, u
+			}
+		}
+		delete(t.items, oldest)
+		delete(t.used, oldest)
+		delete(t.failedAt, oldest)
 	}
-	t.mu.Unlock()
-	if redraw != nil {
-		redraw()
+}
+
+// warm makes, one at a time and slowly, the thumbnails kept on disk that
+// the pictures of the history do not have yet, so that the list does not
+// decode them when it is scrolled to. Pictures saved since this version
+// have theirs from the start (thumbs.Make). mark is the thumbs.Mark taken
+// before paths were read from the history: a picture deleted since gets none.
+func warm(mark uint64, paths []string) {
+	for _, p := range paths {
+		if _, _, _, ok := thumbs.Load(p, thumbSize); ok {
+			continue
+		}
+		src, ok := thumbs.Begin(p, mark) // before the picture is read
+		if !ok {
+			continue
+		}
+		if small, _, ow, oh := scaledImage(p, thumbSize); small != nil {
+			thumbs.Store(src, thumbSize, small, ow, oh)
+		}
+		time.Sleep(50 * time.Millisecond) // the user comes first
 	}
+}
+
+// TidyThumbnails, in the background, removes the thumbnails kept on disk of
+// pictures the history no longer has (or that changed), then makes the ones
+// its pictures do not have yet (warm).
+func (m *Model) TidyThumbnails() {
+	if !thumbs.Enabled() || m.History == nil {
+		return
+	}
+	mark := thumbs.Mark()
+	var paths []string
+	keep := map[string]bool{}
+	for _, it := range m.History.Items() {
+		if it.Kind == model.KindImage {
+			if p := model.Str(it.ImageFilePath); p != "" {
+				paths = append(paths, p)
+				keep[filepath.Clean(p)] = true
+			}
+		}
+	}
+	go func() {
+		// A picture saved since the history was read loses its thumbnail
+		// here and gets it again when it is shown: rare, and cheap.
+		thumbs.Sweep(func(src string) bool { return keep[src] })
+		warm(mark, paths)
+	}()
 }
 
 // smallBitmap reads a picture and cuts it down to fit thumbSize.
@@ -468,18 +620,27 @@ func smallBitmap(path string) *ui.Bitmap {
 // file. It is bounded in what it reads and decodes (see the thumbMax limits),
 // and slow: call it away from the UI thread. nil: it could not be made.
 func ScaledBitmap(path string, maxSide int) (*ui.Bitmap, int, int) {
+	small, other, ow, oh := scaledImage(path, maxSide)
+	if small != nil {
+		return ui.NewBitmap(small), ow, oh
+	}
+	return other, ow, oh
+}
+
+// scaledImage is ScaledBitmap's work: the picture cut down, with its size,
+// or, for a format only MyGo knows, MyGo's bitmap of it whole (other).
+func scaledImage(path string, maxSide int) (small *image.RGBA, other *ui.Bitmap, ow, oh int) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	defer f.Close()
 	// A small file can hold a huge picture, and a big one can be a huge bitmap:
 	// the header says which, before anything is read into memory.
 	known := false
-	var ow, oh int
 	if cfg, _, err := image.DecodeConfig(f); err == nil {
 		if cfg.Width*cfg.Height > thumbMaxPixels {
-			return nil, 0, 0
+			return nil, nil, 0, 0
 		}
 		known, ow, oh = true, cfg.Width, cfg.Height
 	}
@@ -489,14 +650,14 @@ func ScaledBitmap(path string, maxSide int) (*ui.Bitmap, int, int) {
 	}
 	st, err := f.Stat()
 	if err != nil || st.Size() > limit {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || int64(len(data)) > limit {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	var img image.Image
 	if known {
@@ -505,49 +666,23 @@ func ScaledBitmap(path string, maxSide int) (*ui.Bitmap, int, int) {
 	if !known || err != nil {
 		bm, _ := ui.DecodeBitmap(data) // a format only MyGo knows
 		if bm == nil {
-			return nil, 0, 0
+			return nil, nil, 0, 0
 		}
 		w, h := bm.Size()
 		if w*h > thumbMaxUnknownPixels {
-			return nil, 0, 0
+			return nil, nil, 0, 0
 		}
-		return bm, w, h
-	}
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return nil, 0, 0
-	}
-	scale := float64(maxSide) / float64(max(w, h))
-	if scale > 1 {
-		scale = 1
-	}
-	tw, th := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
-	small := image.NewNRGBA(image.Rect(0, 0, tw, th))
-	for y := 0; y < th; y++ {
-		for x := 0; x < tw; x++ {
-			// the average of the source block that this pixel stands for
-			x0, x1 := b.Min.X+x*w/tw, b.Min.X+max(x*w/tw+1, (x+1)*w/tw)
-			y0, y1 := b.Min.Y+y*h/th, b.Min.Y+max(y*h/th+1, (y+1)*h/th)
-			var r, g, bl, a, n uint64
-			for yy := y0; yy < y1; yy++ {
-				for xx := x0; xx < x1; xx++ {
-					pr, pg, pb, pa := img.At(xx, yy).RGBA()
-					r, g, bl, a, n = r+uint64(pr), g+uint64(pg), bl+uint64(pb), a+uint64(pa), n+1
-				}
+		if w > maxSide || h > maxSide {
+			// MyGo's bitmap cannot be cut down, but decoded again to a size:
+			// what is kept (the thumbnails, hundreds) is then the small one
+			if small, _ := ui.DecodeBitmapScaled(data, maxSide); small != nil {
+				bm = small
 			}
-			if n == 0 || a == 0 {
-				continue
-			}
-			small.SetNRGBA(x, y, color.NRGBA{
-				R: uint8((r * 0xffff / a) >> 8), G: uint8((g * 0xffff / a) >> 8), B: uint8((bl * 0xffff / a) >> 8), A: uint8((a / n) >> 8),
-			})
 		}
+		return nil, bm, w, h
 	}
-	var out bytes.Buffer
-	if png.Encode(&out, small) != nil {
-		return nil, 0, 0
+	if b := img.Bounds(); b.Dx() <= 0 || b.Dy() <= 0 {
+		return nil, nil, 0, 0
 	}
-	bm, _ := ui.DecodeBitmap(out.Bytes())
-	return bm, ow, oh
+	return thumbs.Shrink(img, maxSide), nil, ow, oh
 }

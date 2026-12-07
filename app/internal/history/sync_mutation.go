@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"klip/internal/model"
+	"klip/internal/thumbs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,6 +92,9 @@ func (s *Service) RemoveFiles(files []string) error {
 		if keep[strings.ToLower(p)] {
 			continue
 		}
+		// No item shows this picture any more: neither does its thumbnail,
+		// whether the picture is ours to delete, or is already gone.
+		thumbs.Forget(p)
 		if !s.managedPath(p) {
 			continue
 		}

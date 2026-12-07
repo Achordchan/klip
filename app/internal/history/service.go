@@ -10,6 +10,7 @@ import (
 
 	"klip/internal/model"
 	"klip/internal/paths"
+	"klip/internal/thumbs"
 )
 
 // Limits are the rules the history keeps itself to. A nil limit is no limit.
@@ -142,7 +143,13 @@ func (s *Service) emptyNow(ctx context.Context, t trash) {
 		if ctx.Err() != nil {
 			return
 		}
-		if keepImg[strings.ToLower(p)] || !s.managedPath(p) {
+		if keepImg[strings.ToLower(p)] {
+			continue
+		}
+		// No item shows this picture any more: neither does its thumbnail,
+		// whether the picture itself is ours to delete or not.
+		thumbs.Forget(p)
+		if !s.managedPath(p) {
 			continue
 		}
 		implicit := false

@@ -37,6 +37,7 @@ import (
 	"klip/internal/model"
 	"klip/internal/paths"
 	"klip/internal/snapshot"
+	"klip/internal/thumbs"
 )
 
 // Clipboard is the system clipboard, as much of it as capture needs.
@@ -677,6 +678,12 @@ func (s *Service) saveImage(data []byte) (path, hash string, size int64, err err
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return "", "", 0, fmt.Errorf("%w: %v", errStorage, err)
+	}
+	// The list's thumbnail, from the picture in hand: the list then never
+	// decodes this file.
+	if thumbs.Enabled() {
+		mark := thumbs.Mark() // before the item reaches the history
+		go thumbs.Make(path, mark, img)
 	}
 	return path, hash, int64(len(data)), nil
 }

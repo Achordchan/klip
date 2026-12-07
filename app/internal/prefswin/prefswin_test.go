@@ -510,8 +510,11 @@ func TestUnsavedDialogPreservesBackgroundAndBlocksEditing(t *testing.T) {
 			t.Fatalf("background or dialog missing %q: %v", text, r.tt.Texts())
 		}
 	}
-	// The modal must shield background input while keeping it in the render tree.
-	r.click("捕获文本")
+	// The modal must shield background input while keeping it in the render tree:
+	// the background control is no longer the input target where it shows.
+	if err := r.tt.Click("捕获文本"); err == nil {
+		r.tt.Frame()
+	}
 	if r.m.v.CaptureText != original {
 		t.Fatal("modal allowed background editing")
 	}
