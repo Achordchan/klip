@@ -402,3 +402,48 @@ func TestDroppedFilesShow(t *testing.T) {
 		t.Fatalf("after the drop: %q %+v", r.tt.Texts(), r.m.Items)
 	}
 }
+
+// Dragging a file that is not chosen out of the list chooses it and takes
+// it; the row it started from changes under the drag, and the drag still
+// goes out and ends.
+func TestDraggingAFileOutOfTheList(t *testing.T) {
+	dir := t.TempDir()
+	r := newRig(t, file(t, dir, "a.pdf", 1024), file(t, dir, "b.csv", 2048), file(t, dir, "c.zip", 1024))
+	r.frame()
+	b, ok := r.tt.Find("b.csv")
+	if !ok {
+		t.Fatalf("%q", r.tt.Texts())
+	}
+	from := ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+	r.tt.Drag(from, ui.Point{X: from.X + 60, Y: from.Y + 80})
+	r.tt.Frame()
+	d := r.tt.DataDrag()
+	if d == nil {
+		t.Fatal("no drag started")
+	}
+	if fs, err := d.Data.Files(); err != nil || len(fs) != 1 || fs[0] != r.m.Items[1].Path {
+		t.Fatalf("dragged %v %v", fs, err)
+	}
+	if !r.m.Items[1].Selected || !r.m.draggingOut {
+		t.Fatalf("selected=%v draggingOut=%v", r.m.Items[1].Selected, r.m.draggingOut)
+	}
+	r.tt.FinishDataDrag(transfer.Result{Operation: transfer.Copy})
+	r.tt.Frame()
+	if r.m.draggingOut {
+		t.Fatal("the drag did not end: the shelf would refuse every drop")
+	}
+}
+
+func TestDraggingAChosenFileOut(t *testing.T) {
+	dir := t.TempDir()
+	r := newRig(t, file(t, dir, "a.pdf", 1024), file(t, dir, "b.csv", 2048))
+	r.m.Select(1, false)
+	r.frame()
+	b, _ := r.tt.Find("b.csv")
+	from := ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+	r.tt.Drag(from, ui.Point{X: from.X + 60, Y: from.Y + 80})
+	r.tt.Frame()
+	if r.tt.DataDrag() == nil {
+		t.Fatal("no drag of a chosen file")
+	}
+}

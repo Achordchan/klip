@@ -58,9 +58,7 @@ var (
 	titleText = s.Of(s.FontSize(11), s.TextColor(textSoft), s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(240))
 	metaText  = s.Of(s.FontSize(11), s.TextColor(textSoft), s.SingleLine(true), s.Ellipsis("…"))
 
-	itemLook = s.Of(s.Gap(10), s.Align(s.Center), s.Justify(s.Start), s.Background(cardBg), s.BorderWidth(1), s.BorderColor(cardEdge),
-		s.Margin(0, 12, 12, 0))
-	picked = s.Of(s.Background(pickBg), s.BorderColor(pickEdge))
+	itemLook = s.Of(s.Gap(10), s.Align(s.Center), s.Justify(s.Start), s.BorderWidth(1), s.Margin(0, 12, 12, 0))
 )
 
 // View is the window's content. It is made once and follows the fields
@@ -180,10 +178,9 @@ func (m *Model) expanded(list bool) {
 		if !list {
 			ui.ScrollView().Style(s.Grow(1)).Children(func() {
 				ui.Row().Style(s.Wrap(true)).Children(func() {
-					ui.Dynamic(func() {
-						m.revision().Get()
-						for _, it := range m.Items {
-							m.item(it, 210, 96)
+					ui.DynamicOn(m.lone, func(f shelfFile) {
+						if f.Path != "" {
+							m.item(f, 210, 96)
 						}
 					})
 				})
@@ -192,14 +189,56 @@ func (m *Model) expanded(list bool) {
 		}
 		// Dropping thousands of files must not build a row for each of them:
 		// the list makes the visible ones only, and makes anew only the row of
-		// a file that changed (chosen, or its icon come).
-		ui.List(func() []Item {
-			m.revision().Get()
-			return slices.Clone(m.Items)
-		}, func(it Item) string { return it.Path }, func(it Item, _ ui.ListRow) {
-			m.item(it, 0, 0)
-		}).RowLabel(func(it Item) string { return it.Name }).Style(s.Grow(1))
+		// a file that changed (its icon come).
+		ui.List(m.files, func(f shelfFile) string { return f.Path }, func(f shelfFile, _ ui.ListRow) {
+			m.item(f, 0, 0)
+		}).RowLabel(func(f shelfFile) string { return f.Name }).Style(s.Grow(1))
 	})
+}
+
+// file is what the element of a file is made from: the item without its
+// being chosen, which bindings follow. Choosing a file, as a drag from it
+// does, must not make its element anew under the pointer: the drag would
+// be lost with it.
+type shelfFile struct {
+	Path, Name    string
+	Size          int64
+	Width, Height int
+	Icon          *ui.Bitmap
+}
+
+func fileOf(it Item) shelfFile {
+	return shelfFile{it.Path, it.Name, it.Size, it.Width, it.Height, it.Icon}
+}
+
+func (f shelfFile) item() Item {
+	return Item{Path: f.Path, Name: f.Name, Size: f.Size, Width: f.Width, Height: f.Height, Icon: f.Icon}
+}
+
+// files are the files of the shelf, for the list.
+func (m *Model) files() []shelfFile {
+	m.revision().Get()
+	out := make([]shelfFile, len(m.Items))
+	for i, it := range m.Items {
+		out[i] = fileOf(it)
+	}
+	return out
+}
+
+// lone is the one file of the grid, the zero file when there is none.
+func (m *Model) lone() shelfFile {
+	m.revision().Get()
+	if len(m.Items) == 0 {
+		return shelfFile{}
+	}
+	return fileOf(m.Items[0])
+}
+
+// chosen says that the file at path is chosen.
+func (m *Model) chosen(path string) bool {
+	m.revision().Get()
+	i := m.indexOf(path)
+	return i >= 0 && m.Items[i].Selected
 }
 
 // indexOf is the place of the file at path on the shelf, -1 when it is gone.
@@ -209,7 +248,8 @@ func (m *Model) indexOf(path string) int {
 
 // item is one file of the expanded shelf: a press chooses it (Ctrl adds), a
 // drag takes it, or all the chosen ones, out.
-func (m *Model) item(it Item, w, h int) {
+func (m *Model) item(f shelfFile, w, h int) {
+	it := f.item()
 	grid := w > 0
 	pad, radius, tile := float32(10), float32(14), float32(34)
 	size := s.Width(s.Fill)
@@ -217,10 +257,19 @@ func (m *Model) item(it Item, w, h int) {
 		pad, radius, tile = 12, 16, 44
 		size = s.Of(s.Width(float32(w)), s.Height(float32(h)))
 	}
-	look := s.Of(itemLook, s.Padding(pad), s.Radius(radius), size)
-	if it.Selected {
-		look = s.Of(look, picked)
-	}
+	look := s.Of(itemLook, s.Padding(pad), s.Radius(radius), size,
+		s.Background(func() s.Color {
+			if m.chosen(it.Path) {
+				return pickBg
+			}
+			return cardBg
+		}),
+		s.BorderColor(func() s.Color {
+			if m.chosen(it.Path) {
+				return pickEdge
+			}
+			return cardEdge
+		}))
 	ui.ButtonBase().Label(it.Name).
 		OnClick(func() {
 			m.Select(m.indexOf(it.Path), ui.Current().Modifiers()&ui.Ctrl != 0)
