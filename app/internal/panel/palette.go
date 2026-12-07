@@ -1,63 +1,63 @@
 package panel
 
-import "github.com/egoist/mygo/ui"
+import s "github.com/egoist/mygo/style"
 
 // Palette is the set of colours of App.axaml, one for each theme variant. The
 // windows of Klip draw with these and not with the colours of the toolkit's
 // theme, as the .NET client does. (Avalonia writes #AARRGGBB, MyGo #RRGGBBAA:
 // the translucent ones are turned around.)
 type Palette struct {
-	Background  ui.Color // AppBackground: the window
-	Panel       ui.Color // AppPanelBackground: the bars above and below
-	Control     ui.Color // AppControlBackground: buttons, inputs, tags
-	Hover       ui.Color // AppControlHoverBackground
-	Pressed     ui.Color // AppControlPressedBackground: also the chosen row
-	Border      ui.Color // AppBorder
-	Divider     ui.Color // AppDivider
-	Text        ui.Color // AppForeground
-	Muted       ui.Color // AppMutedForeground
-	Muted2      ui.Color // AppMuted2Foreground
-	PreviewBg   ui.Color // AppPreviewBackground
-	PreviewBtn  ui.Color // AppPreviewButtonBackground
-	ToastBg     ui.Color // AppToastBackground
-	ToastText   ui.Color // AppToastForeground
-	Star        ui.Color // the gold of a favourite
-	UpdateBg    ui.Color // the orange of the update button
-	UpdateEdge  ui.Color
-	Blue        ui.Color // the save button
-	Red         ui.Color // the clear button
-	WorkingIcon ui.Color
-	OKIcon      ui.Color
-	ErrIcon     ui.Color
+	Background  s.Color // AppBackground: the window
+	Panel       s.Color // AppPanelBackground: the bars above and below
+	Control     s.Color // AppControlBackground: buttons, inputs, tags
+	Hover       s.Color // AppControlHoverBackground
+	Pressed     s.Color // AppControlPressedBackground: also the chosen row
+	Border      s.Color // AppBorder
+	Divider     s.Color // AppDivider
+	Text        s.Color // AppForeground
+	Muted       s.Color // AppMutedForeground
+	Muted2      s.Color // AppMuted2Foreground
+	PreviewBg   s.Color // AppPreviewBackground
+	PreviewBtn  s.Color // AppPreviewButtonBackground
+	ToastBg     s.Color // AppToastBackground
+	ToastText   s.Color // AppToastForeground
+	Star        s.Color // the gold of a favourite
+	UpdateBg    s.Color // the orange of the update button
+	UpdateEdge  s.Color
+	Blue        s.Color // the save button
+	Red         s.Color // the clear button
+	WorkingIcon s.Color
+	OKIcon      s.Color
+	ErrIcon     s.Color
 }
 
 // PaletteFor returns the colours of the dark or the light variant.
 func PaletteFor(dark bool) Palette {
 	p := Palette{
-		Star:        ui.Hex("#D8C05E"),
-		UpdateBg:    ui.Hex("#F97316"),
-		UpdateEdge:  ui.Hex("#EA580C"),
-		Blue:        ui.Hex("#3B82F6"),
-		Red:         ui.Hex("#EF4444"),
-		WorkingIcon: ui.Hex("#F59E0B"),
-		OKIcon:      ui.Hex("#10B981"),
-		ErrIcon:     ui.Hex("#EF4444"),
-		PreviewBtn:  ui.Hex("#00000066"),
+		Star:        s.Hex("#D8C05E"),
+		UpdateBg:    s.Hex("#F97316"),
+		UpdateEdge:  s.Hex("#EA580C"),
+		Blue:        s.Hex("#3B82F6"),
+		Red:         s.Hex("#EF4444"),
+		WorkingIcon: s.Hex("#F59E0B"),
+		OKIcon:      s.Hex("#10B981"),
+		ErrIcon:     s.Hex("#EF4444"),
+		PreviewBtn:  s.Hex("#00000066"),
 	}
 	if dark {
-		p.Background, p.Panel = ui.Hex("#1E1E1E"), ui.Hex("#171717")
-		p.Control, p.Hover, p.Pressed = ui.Hex("#2A2A2A"), ui.Hex("#333333"), ui.Hex("#3A3A3A")
-		p.Border, p.Divider = ui.Hex("#3A3A3A"), ui.Hex("#2A2A2A")
-		p.Text, p.Muted, p.Muted2 = ui.Hex("#EAEAEA"), ui.Hex("#CFCFCF"), ui.Hex("#A8A8A8")
-		p.PreviewBg = ui.Hex("#111111EE")
-		p.ToastBg, p.ToastText = ui.Hex("#333333CC"), ui.Hex("#F0F0F0")
+		p.Background, p.Panel = s.Hex("#1E1E1E"), s.Hex("#171717")
+		p.Control, p.Hover, p.Pressed = s.Hex("#2A2A2A"), s.Hex("#333333"), s.Hex("#3A3A3A")
+		p.Border, p.Divider = s.Hex("#3A3A3A"), s.Hex("#2A2A2A")
+		p.Text, p.Muted, p.Muted2 = s.Hex("#EAEAEA"), s.Hex("#CFCFCF"), s.Hex("#A8A8A8")
+		p.PreviewBg = s.Hex("#111111EE")
+		p.ToastBg, p.ToastText = s.Hex("#333333CC"), s.Hex("#F0F0F0")
 		return p
 	}
-	p.Background, p.Panel = ui.Hex("#F3F5F7"), ui.Hex("#FFFFFF")
-	p.Control, p.Hover, p.Pressed = ui.Hex("#FFFFFF"), ui.Hex("#F0F0F0"), ui.Hex("#E8E8E8")
-	p.Border, p.Divider = ui.Hex("#DCE1E7"), ui.Hex("#E7EBF0")
-	p.Text, p.Muted, p.Muted2 = ui.Hex("#202A36"), ui.Hex("#576575"), ui.Hex("#738090")
-	p.PreviewBg = ui.Hex("#FFFFFFEE")
-	p.ToastBg, p.ToastText = ui.Hex("#111111CC"), ui.Hex("#FFFFFF")
+	p.Background, p.Panel = s.Hex("#F3F5F7"), s.Hex("#FFFFFF")
+	p.Control, p.Hover, p.Pressed = s.Hex("#FFFFFF"), s.Hex("#F0F0F0"), s.Hex("#E8E8E8")
+	p.Border, p.Divider = s.Hex("#DCE1E7"), s.Hex("#E7EBF0")
+	p.Text, p.Muted, p.Muted2 = s.Hex("#202A36"), s.Hex("#576575"), s.Hex("#738090")
+	p.PreviewBg = s.Hex("#FFFFFFEE")
+	p.ToastBg, p.ToastText = s.Hex("#111111CC"), s.Hex("#FFFFFF")
 	return p
 }

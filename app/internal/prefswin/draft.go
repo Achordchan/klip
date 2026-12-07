@@ -1,6 +1,7 @@
 package prefswin
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"klip/internal/panel"
 )
@@ -64,7 +65,7 @@ func (m *Model) stay() {
 	m.quitAfter = nil
 }
 
-func (m *Model) unsavedDialog(c *ui.Context, p Palette) {
+func (m *Model) unsavedDialog(p Palette) {
 	if !m.confirmClose {
 		return
 	}
@@ -72,26 +73,30 @@ func (m *Model) unsavedDialog(c *ui.Context, p Palette) {
 	if m.quitAfter != nil {
 		question, saveLabel = "是否保存修改后退出 Klip？", "保存并退出"
 	}
-	ui.Overlay(c, func() {
-		back := ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Background(ui.Hex("#00000066")).Center().Modal()
-		if back.OverlayShortcut(0, ui.KeyEscape) {
+	ui.Overlay(func() {
+		back := ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(s.Hex("#00000066")), s.Align(s.Center), s.Justify(s.Center)).Modal()
+		back.OverlayShortcut(0, ui.KeyEscape, func() {
 			m.stay()
-		}
+		})
 		back.Children(func() {
-			ui.Column(c).Width(390).Padding(20).Gap(16).Background(p.Panel).Border(1, p.Border).Radius(10).Children(func() {
-				ui.Text(c, "设置尚未保存").FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
-				ui.Text(c, question).FontSize(panel.FontBody).TextColor(p.Text)
-				ui.Row(c).Gap(8).Children(func() {
-					if panel.Button(c, p, "继续编辑", 5, 10, 13).Clicked() {
+			// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(s.Width(390), s.Padding(20), s.Gap(16), s.Background(p.Panel), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(10)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("设置尚未保存").Style(s.FontSize(panel.FontTitle), s.FontWeight(600), s.TextColor(p.Text))
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(question).Style(s.FontSize(panel.FontBody), s.TextColor(p.Text))
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					if panel.Button(p, "继续编辑", 5, 10, 13).Clicked() {
 						m.stay()
 					}
-					if panel.Button(c, p, "放弃修改", 5, 10, 13).Clicked() {
+					if panel.Button(p, "放弃修改", 5, 10, 13).Clicked() {
 						m.v = m.Prefs.CurrentView()
 						m.observed = m.v
 						m.syncThemePreview()
 						m.leave()
 					}
-					if panel.Button(c, p, saveLabel, 5, 10, 13).Label(saveLabel).Clicked() {
+					if panel.Button(p, saveLabel, 5, 10, 13).Label(saveLabel).Clicked() {
 						if m.Save() {
 							m.leave()
 						} else {

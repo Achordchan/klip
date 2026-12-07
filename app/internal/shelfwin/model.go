@@ -46,6 +46,7 @@ type Host interface {
 	Resize(size int)
 }
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // Model is the state of one shelf (ShelfWindowViewModel).
 type Model struct {
 	Host Host

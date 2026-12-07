@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"klip/internal/paths"
 	"klip/internal/storage"
@@ -51,8 +52,11 @@ func (p *program) changeStorage() {
 	p.prefsWin.Hide()
 	p.stopShelf()
 	status := "正在停止采集和同步…"
-	progress := mygo.NewWindow(mygo.WindowOptions{Title: "迁移存储", Width: 420, Height: 140, UseContentSize: true, DisableResize: true, AlwaysOnTop: true, Content: ui.View(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(20).Gap(12).Children(func() { ui.Text(c, "正在迁移存储位置").FontSize(16); ui.Text(c, status).FontSize(13).Wrap() })
+	progress := mygo.NewWindow(mygo.WindowOptions{Title: "迁移存储", Width: 420, Height: 140, UseContentSize: true, DisableResize: true, AlwaysOnTop: true, Content: ui.View(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(12)).Children(func() {
+			ui.Text("正在迁移存储位置").Style(s.FontSize(16))
+			ui.Text(status).Style(s.FontSize(13))
+		})
 	})})
 	progress.OnClose(func(e *mygo.CloseEvent) {
 		if !p.quitting.Load() {

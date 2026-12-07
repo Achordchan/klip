@@ -96,6 +96,8 @@ type dialog struct {
 	focus  bool
 }
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // Model is the state of the panel. History is the list it shows and edits.
 type Model struct {
 	History *history.Service

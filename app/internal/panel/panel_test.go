@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"klip/internal/app"
@@ -135,14 +136,14 @@ func TestImageInfo(t *testing.T) {
 
 func TestPalettes(t *testing.T) {
 	d, l := PaletteFor(true), PaletteFor(false)
-	if d.Background != ui.Hex("#1E1E1E") || l.Background != ui.Hex("#F3F5F7") || d.Panel != ui.Hex("#171717") {
+	if d.Background != style.Hex("#1E1E1E") || l.Background != style.Hex("#F3F5F7") || d.Panel != style.Hex("#171717") {
 		t.Fatalf("backgrounds: %+v %+v", d.Background, l.Background)
 	}
 	// App.axaml writes #EE111111: alpha first.
 	if d.PreviewBg.A != 0xEE || d.PreviewBg.R != 0x11 || d.ToastBg.A != 0xCC || d.ToastBg.R != 0x33 {
 		t.Fatalf("translucent colours: %+v %+v", d.PreviewBg, d.ToastBg)
 	}
-	if l.ToastBg.A != 0xCC || l.ToastBg.R != 0x11 || l.Text != ui.Hex("#202A36") {
+	if l.ToastBg.A != 0xCC || l.ToastBg.R != 0x11 || l.Text != style.Hex("#202A36") {
 		t.Fatalf("light: %+v", l)
 	}
 }

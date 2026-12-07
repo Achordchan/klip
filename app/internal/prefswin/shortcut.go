@@ -3,6 +3,7 @@ package prefswin
 import (
 	"runtime"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"klip/internal/hotkey"
@@ -100,27 +101,29 @@ func (m *Model) recordKey(ev ui.InputEvent) bool {
 
 // shortcutRow is the line of the general page: the recorder and, for a
 // shortcut of the user's own, the way back to the default.
-func (m *Model) shortcutRow(c *ui.Context, p Palette) {
-	row(c, p, "唤出快捷键", false, func() {
+func (m *Model) shortcutRow(p Palette) {
+	row(p, "唤出快捷键", false, func() {
 		text, col, edge := m.shortcutText(), p.Text, p.Border
 		if m.recording {
 			text, col, edge = "请按下新的快捷键", p.Muted, p.Blue
 		}
-		box := ui.Row(c).Width(180).Height(32).Padding(0, 10).AlignItems(ui.Center).
-			Background(p.Control).Border(1, edge).Radius(6).
-			Focusable().FocusRing(false).Cursor(ui.CursorPointer).Label("唤出快捷键").
+		// TODO(mygo 1.0): .Background(p.Control) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(edge) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
+		box := ui.Row().Style(s.Width(180), s.Height(32), s.Padding(0, 10), s.Align(s.Center), s.Background(p.Control), s.BorderWidth(1), s.BorderColor(edge), s.Radius(6), s.Cursor(s.CursorPointer)).Focusable().FocusRing(false).Label("唤出快捷键").
 			HandleInput(m.recordKey)
 		box.Children(func() {
-			ui.Text(c, text).FontSize(panel.FontBody).TextColor(col).SingleLine()
+			// TODO(mygo 1.0): .TextColor(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(text).Style(s.FontSize(panel.FontBody), s.TextColor(col), s.SingleLine(true))
 		})
-		if box.Clicked() {
+		box.OnClick(func() {
 			if m.recording {
 				m.stopRecording()
 			} else {
 				m.startRecording()
 				box.Focus()
 			}
-		}
+		})
 		// Clicking elsewhere, or leaving the window, ends the recording.
 		if m.recording {
 			if box.Focused() {
@@ -129,10 +132,12 @@ func (m *Model) shortcutRow(c *ui.Context, p Palette) {
 				m.stopRecording()
 			}
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if m.recording {
-			ui.Text(c, "Esc 取消").FontSize(panel.FontCaption).TextColor(p.Muted)
+			// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("Esc 取消").Style(s.FontSize(panel.FontCaption), s.TextColor(p.Muted))
 		} else if m.v.GlobalShortcut != "" {
-			if panel.Button(c, p, "恢复默认", 5, 11, panel.FontBody).Label("恢复默认快捷键").Clicked() {
+			if panel.Button(p, "恢复默认", 5, 11, panel.FontBody).Label("恢复默认快捷键").Clicked() {
 				m.v.GlobalShortcut = ""
 			}
 		}

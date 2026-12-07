@@ -1,7 +1,7 @@
 package panel
 
 import (
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 	"runtime"
 	"testing"
 )
@@ -9,7 +9,7 @@ import (
 func TestWindowBackdropMatchesNativeSurface(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		bg := PaletteFor(dark).Background
-		want := ui.Transparent
+		want := s.Transparent
 		if runtime.GOOS == "windows" {
 			want = bg
 		}

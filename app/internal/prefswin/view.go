@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"klip/internal/panel"
@@ -19,10 +20,12 @@ const (
 )
 
 // View is the window's content.
-func (m *Model) View(c *ui.Context) {
-	panel.ApplyTypography(c)
+func (m *Model) View() {
+	c := ui.Current()
+	panel.ApplyTypography()
 	p := panel.PaletteFor(c.Theme().Dark)
-	c.Root().Background(p.Background)
+	// TODO(mygo 1.0): .Background(p.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	c.Root().Style(style.Background(p.Background))
 	m.followLogin()
 	m.followSettings()
 	for _, msg := range m.takeToasts() {
@@ -30,11 +33,13 @@ func (m *Model) View(c *ui.Context) {
 	}
 	if m.toastMsg != "" {
 		if left := m.toastUntil.Sub(c.Now()); left > 0 {
+			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 			c.After(left)
 		} else {
 			m.toastMsg = ""
 		}
 	}
+	// TODO(mygo 1.0): c.OnShortcut is gone: ui.Shortcut(mods, key, fn), for as long as the component is shown; for the keys while the focus is inside an element, el.OnShortcut(mods, key, fn)
 	c.OnShortcut(0, ui.KeyEscape, func() {
 		if m.recording {
 			m.stopRecording() // Escape gives up the recording, and only that
@@ -45,54 +50,66 @@ func (m *Model) View(c *ui.Context) {
 		}
 	})
 
-	ui.Box(c).Fill().Children(func() {
-		ui.Column(c).Fill().Padding(20).Gap(12).Background(p.Background).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "偏好设置").FontSize(18).FontWeight(600).TextColor(p.Text).Grow(1)
+	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		// TODO(mygo 1.0): .Background(p.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(12), style.Background(p.Background)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("偏好设置").Style(style.FontSize(18), style.FontWeight(600), style.TextColor(p.Text), style.Grow(1))
 				status := ""
 				if m.Dirty() {
 					status = "未保存"
 				}
 				if status != "" {
-					statusChip(c, p, status, p.Blue)
+					statusChip(p, status, p.Blue)
 				}
 			})
-			ui.Tabs(c, &m.tab, "通用", "内容", "货架", "云同步").TextColor(p.Text)
+			// TODO(mygo 1.0): ui.Tabs takes a signal in 1.0, not a pointer: keep m.tab in a *ui.Signal and pass it
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Tabs(&m.tab, "通用", "内容", "货架", "云同步").Style(style.TextColor(p.Text))
 			if m.recording && m.tab != 0 {
 				// The recorder is on the general page: away from it, nothing
 				// would end the wait, and the shortcut would stay let go.
 				m.stopRecording()
 			}
-			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).FillWidth().Padding(12, 0, 8).Gap(14).Children(func() {
+			ui.ScrollView().Style(style.Grow(1)).Children(func() {
+				// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+				ui.Column().Style(style.Width(style.Fill), style.Gap(14)).Padding(12, 0, 8).Children(func() {
 					switch m.tab {
 					case 0:
-						m.general(c, p)
+						m.general(p)
 					case 1:
-						m.content(c, p)
+						m.content(p)
 					case 2:
-						m.shelf(c, p)
+						m.shelf(p)
 					default:
-						m.cloud(c, p)
+						m.cloud(p)
 					}
 				})
 			})
-			ui.Box(c).FillWidth().Height(1).Background(p.Divider).Margin(10, 0, 0)
-			ui.Row(c).FillWidth().Margin(10, 0, 0).Gap(8).Justify(ui.End).Children(func() {
-				if m.Dirty() && primaryAction(c, p, "保存").Clicked() {
+			// TODO(mygo 1.0): .Background(p.Divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Divider)).Margin(10, 0, 0)
+			// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Justify(style.End)).Margin(10, 0, 0).Children(func() {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if m.Dirty() && primaryAction(p, "保存").Clicked() {
 					m.Save()
 				}
-				if panel.Button(c, p, "关闭", 5, 11, 14).Label("关闭").Clicked() {
+				if panel.Button(p, "关闭", 5, 11, 14).Label("关闭").Clicked() {
 					m.RequestClose()
 				}
 			})
 		})
-		m.passwordDialog(c, p)
-		m.unsavedDialog(c, p)
+		m.passwordDialog(p)
+		m.unsavedDialog(p)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if m.toastMsg != "" {
-			ui.Row(c).Absolute().Left(0).Right(0).Bottom(12).Justify(ui.Center).PassThrough().Children(func() {
-				ui.Row(c).Padding(8, 12).Radius(8).Background(p.ToastBg).Children(func() {
-					ui.Text(c, m.toastMsg).FontSize(panel.FontBody).TextColor(p.ToastText)
+			ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(12), style.Justify(style.Center)).PassThrough(true).Children(func() {
+				// TODO(mygo 1.0): .Background(p.ToastBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Style(style.Padding(8, 12), style.Radius(8), style.Background(p.ToastBg)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.ToastText) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.toastMsg).Style(style.FontSize(panel.FontBody), style.TextColor(p.ToastText))
 				})
 			})
 		}
@@ -100,41 +117,48 @@ func (m *Model) View(c *ui.Context) {
 }
 
 // check edits the draft only; persistence is exclusively handled by Save.
-func (m *Model) check(c *ui.Context, p Palette, label string, on *bool) {
-	ui.Checkbox(c, on, label).TextColor(p.Text)
+func (m *Model) check(p Palette, label string, on *bool) {
+	// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Checkbox(on, label).Style(style.TextColor(p.Text))
 }
 
 // Palette is the colours of the windows.
 type Palette = panel.Palette
 
 // row is a label and a control side by side (StackPanel, Horizontal).
-func row(c *ui.Context, p Palette, label string, muted bool, body func()) {
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+func row(p Palette, label string, muted bool, body func()) {
+	ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 		col := p.Text
 		if muted {
 			col = p.Muted
 		}
-		ui.Text(c, label).Width(labelWidth).TextColor(col)
+		// TODO(mygo 1.0): .TextColor(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(label).Style(style.Width(labelWidth), style.TextColor(col))
 		body()
 	})
 }
 
-func heading(c *ui.Context, p Palette, s string, weight int) {
-	ui.Text(c, s).FontSize(14).FontWeight(600).TextColor(p.Text)
+func heading(p Palette, s string, weight int) {
+	// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Text(s).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(p.Text))
 }
 
 // field is a TextBox: a bordered box with the text inside, over the colour
 // of the control or of the window.
-func field(c *ui.Context, p Palette, value *string, label, hint string, width float32, over ui.Color, password bool) ui.Element {
+func field(p Palette, value *string, label, hint string, width float32, over style.Color, password bool) ui.Element {
 	var in ui.Element
-	box := ui.Row(c).Height(32).Padding(0, 10).AlignItems(ui.Center).Background(over).Border(1, p.Border).Radius(6)
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	box := ui.Row().Style(style.Height(32), style.Padding(0, 10), style.Align(style.Center), style.Background(over), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(6))
 	if width > 0 {
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 		box.Width(width)
 	} else {
+		// TODO(mygo 1.0): .FillWidth is an attribute now: put s.FillWidth(…) in the element's Style, given a signal or a function of the state
 		box.FillWidth()
 	}
 	box.Children(func() {
-		in = ui.TextInputBase(c, value).Grow(1).FontSize(panel.FontBody).TextColor(p.Text).Label(label).Placeholder(hint)
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		in = ui.TextInputBase(value).Placeholder(hint).Style(style.Grow(1), style.FontSize(panel.FontBody), style.TextColor(p.Text)).Label(label)
 		if password {
 			in.Password()
 		}
@@ -159,19 +183,22 @@ func byDisplay(list []prefs.Option, display string) prefs.Option {
 	return list[0]
 }
 
-func (m *Model) general(c *ui.Context, p Palette) {
-	m.card(c, p, func() {
-		heading(c, p, "常规", 600)
-		m.check(c, p, "开机启动", &m.v.StartWithWindows)
-		row(c, p, "主题", false, func() {
+func (m *Model) general(p Palette) {
+	m.card(p, func() {
+		heading(p, "常规", 600)
+		m.check(p, "开机启动", &m.v.StartWithWindows)
+		row(p, "主题", false, func() {
 			sel := m.v.Theme.Display
-			if ui.Select(c, &sel, optionNames(prefs.Themes)).Label("主题选择").Width(180).Changed() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep sel in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Select(&sel, optionNames(prefs.Themes)).Label("主题选择").Style(style.Width(180)).Changed() {
 				m.selectTheme(byDisplay(prefs.Themes, sel))
 			}
 		})
-		m.shortcutRow(c, p)
-		row(c, p, "检查更新", false, func() {
-			if panel.Button(c, p, "检查", 5, 11, 14).Label("检查更新").Clicked() {
+		m.shortcutRow(p)
+		row(p, "检查更新", false, func() {
+			if panel.Button(p, "检查", 5, 11, 14).Label("检查更新").Clicked() {
 				if check := m.Host.CheckUpdates(); check != nil {
 					check()
 				}
@@ -180,24 +207,24 @@ func (m *Model) general(c *ui.Context, p Palette) {
 	})
 }
 
-func (m *Model) content(c *ui.Context, p Palette) {
-	m.card(c, p, func() {
-		heading(c, p, "历史", 700)
-		m.check(c, p, "合并重复内容", &m.v.MergeDuplicates)
-		m.check(c, p, "收藏项不计入上限", &m.v.ExcludePinnedFromLimits)
-		row(c, p, "最大条目", false, func() {
-			field(c, p, &m.v.MaxItems, "最大条目数", "", 100, p.Control, false)
+func (m *Model) content(p Palette) {
+	m.card(p, func() {
+		heading(p, "历史", 700)
+		m.check(p, "合并重复内容", &m.v.MergeDuplicates)
+		m.check(p, "收藏项不计入上限", &m.v.ExcludePinnedFromLimits)
+		row(p, "最大条目", false, func() {
+			field(p, &m.v.MaxItems, "最大条目数", "", 100, p.Control, false)
 		})
-		row(c, p, "最大容量（MB）", false, func() {
-			field(c, p, &m.v.MaxMegabytes, "最大容量 MB", "", 100, p.Control, false)
+		row(p, "最大容量（MB）", false, func() {
+			field(p, &m.v.MaxMegabytes, "最大容量 MB", "", 100, p.Control, false)
 		})
 	})
-	m.card(c, p, func() {
-		row(c, p, "存储位置", false, func() {
-			if panel.Button(c, p, "打开", 5, 11, 14).Label("打开存储位置").Clicked() {
+	m.card(p, func() {
+		row(p, "存储位置", false, func() {
+			if panel.Button(p, "打开", 5, 11, 14).Label("打开存储位置").Clicked() {
 				m.Host.OpenStorage()
 			}
-			if panel.Button(c, p, "更改并迁移", 5, 11, panel.FontBody).Clicked() {
+			if panel.Button(p, "更改并迁移", 5, 11, panel.FontBody).Clicked() {
 				if m.Dirty() {
 					m.toast("请先保存或放弃设置修改，再迁移存储")
 				} else {
@@ -205,83 +232,95 @@ func (m *Model) content(c *ui.Context, p Palette) {
 				}
 			}
 		})
-		ui.Text(c, m.Host.StorageLocation()).FontSize(panel.FontCaption).TextColor(p.Muted).Wrap().FillWidth()
+		// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(m.Host.StorageLocation()).Style(style.FontSize(panel.FontCaption), style.TextColor(p.Muted), style.Width(style.Fill))
 	})
-	m.card(c, p, func() {
-		heading(c, p, "捕获", 700)
-		m.check(c, p, "捕获文本", &m.v.CaptureText)
-		m.check(c, p, "捕获图片", &m.v.CaptureImages)
+	m.card(p, func() {
+		heading(p, "捕获", 700)
+		m.check(p, "捕获文本", &m.v.CaptureText)
+		m.check(p, "捕获图片", &m.v.CaptureImages)
 		if m.v.CaptureImages {
-			m.check(c, p, "图片以 WebP 存储（无损）", &m.v.StoreImagesAsWebP)
+			m.check(p, "图片以 WebP 存储（无损）", &m.v.StoreImagesAsWebP)
 		}
-		m.check(c, p, "捕获文件", &m.v.CaptureFiles)
+		m.check(p, "捕获文件", &m.v.CaptureFiles)
 		if m.v.CaptureFiles {
-			row(c, p, "文件后缀", false, func() {
-				field(c, p, &m.v.CaptureFileExtensions, "文件后缀列表", ".pdf,.docx,.txt（留空=全部）", 240, p.Control, false)
+			row(p, "文件后缀", false, func() {
+				field(p, &m.v.CaptureFileExtensions, "文件后缀列表", ".pdf,.docx,.txt（留空=全部）", 240, p.Control, false)
 			})
-			row(c, p, "单文件上限（MB）", false, func() {
-				field(c, p, &m.v.CaptureFileMaxMegabytes, "单文件上限 MB", "20", 100, p.Control, false)
+			row(p, "单文件上限（MB）", false, func() {
+				field(p, &m.v.CaptureFileMaxMegabytes, "单文件上限 MB", "20", 100, p.Control, false)
 			})
 		}
 	})
 }
 
-func (m *Model) shelf(c *ui.Context, p Palette) {
-	m.card(c, p, func() {
-		m.check(c, p, "启用货架", &m.v.ShelfEnabled)
+func (m *Model) shelf(p Palette) {
+	m.card(p, func() {
+		m.check(p, "启用货架", &m.v.ShelfEnabled)
 		if !m.v.ShelfEnabled {
 			return
 		}
-		row(c, p, "触发键", false, func() {
+		row(p, "触发键", false, func() {
 			sel := m.v.ShelfModifier.Display
-			if ui.Select(c, &sel, optionNames(prefs.ShelfModifiers)).Label("触发键选择").Width(220).Changed() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep sel in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Select(&sel, optionNames(prefs.ShelfModifiers)).Label("触发键选择").Style(style.Width(220)).Changed() {
 				m.v.ShelfModifier = byDisplay(prefs.ShelfModifiers, sel)
 			}
 		})
-		ui.Row(c).FillWidth().Padding(10).Background(p.Control).Border(1, p.Border).Radius(10).Children(func() {
-			ui.Text(c, "按住触发键，在任意位置按住鼠标左键并快速左右摇晃，即可唤出货架窗口。").
-				FontSize(12).TextColor(p.Muted).Wrap().FillWidth()
+		// TODO(mygo 1.0): .Background(p.Control) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(style.Width(style.Fill), style.Padding(10), style.Background(p.Control), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(10)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("按住触发键，在任意位置按住鼠标左键并快速左右摇晃，即可唤出货架窗口。").
+				Style(style.FontSize(12), style.TextColor(p.Muted), style.Width(style.Fill))
 		})
 	})
 }
 
-func (m *Model) card(c *ui.Context, p Palette, body func()) {
-	ui.Column(c).FillWidth().Padding(14).Gap(8).Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(body)
+func (m *Model) card(p Palette, body func()) {
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(style.Width(style.Fill), style.Padding(14), style.Gap(8), style.Background(p.Panel), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(panel.CardRadius)).Children(body)
 }
 
-func (m *Model) cloud(c *ui.Context, p Palette) {
-	ui.Column(c).FillWidth().Gap(16).Children(func() {
-		m.card(c, p, func() {
-			heading(c, p, "账户", 600)
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-				ui.Text(c, "登录状态").Width(labelWidth).TextColor(p.Muted)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
-					ui.Text(c, m.statusText).TextColor(p.Text).Wrap()
+func (m *Model) cloud(p Palette) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+		m.card(p, func() {
+			heading(p, "账户", 600)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("登录状态").Style(style.Width(labelWidth), style.TextColor(p.Muted))
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(8)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.statusText).Style(style.TextColor(p.Text))
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if !m.signedIn {
-						m.card(c, p, func() {
-							field(c, p, &m.email, "邮箱地址", "请输入邮箱", 0, p.Background, false)
-							in := field(c, p, &m.password, "密码输入", "请输入密码", 0, p.Background, true)
-							if in.Submitted() {
+						m.card(p, func() {
+							field(p, &m.email, "邮箱地址", "请输入邮箱", 0, p.Background, false)
+							in := field(p, &m.password, "密码输入", "请输入密码", 0, p.Background, true)
+							in.OnSubmit(func() {
 								m.signIn(false)
-							}
-							ui.Row(c).Gap(8).Children(func() {
-								if primaryAction(c, p, "登录").Disabled(m.authBusy).Label("登录").Clicked() {
+							})
+							ui.Row().Style(style.Gap(8)).Children(func() {
+								primaryAction(p, "登录").Disabled(m.authBusy).Label("登录").OnClick(func() {
 									m.signIn(false)
-								}
-								if panel.Button(c, p, "注册", 6, 12, panel.FontBody).Disabled(m.authBusy).Label("注册").Clicked() {
+								})
+								if panel.Button(p, "注册", 6, 12, panel.FontBody).Disabled(m.authBusy).Label("注册").Clicked() {
 									m.signIn(true)
 								}
-								if panel.Button(c, p, "忘记密码", 6, 12, panel.FontBody).Label("忘记密码").Clicked() {
+								if panel.Button(p, "忘记密码", 6, 12, panel.FontBody).Label("忘记密码").Clicked() {
 									m.openForgot()
 								}
 							})
 						})
 					} else {
-						ui.Row(c).Gap(8).Children(func() {
-							if panel.Button(c, p, "退出登录", 6, 12, panel.FontBody).Label("退出登录").Clicked() {
+						ui.Row().Style(style.Gap(8)).Children(func() {
+							if panel.Button(p, "退出登录", 6, 12, panel.FontBody).Label("退出登录").Clicked() {
 								m.signOut()
 							}
-							if panel.Button(c, p, "修改密码", 6, 12, panel.FontBody).Label("修改密码").Clicked() {
+							if panel.Button(p, "修改密码", 6, 12, panel.FontBody).Label("修改密码").Clicked() {
 								m.openChange()
 							}
 						})
@@ -290,56 +329,75 @@ func (m *Model) cloud(c *ui.Context, p Palette) {
 			})
 		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !m.signedIn {
-			ui.Row(c).FillWidth().Padding(12).Background(p.Control).Border(1, p.Border).Radius(10).Children(func() {
-				ui.Text(c, "登录后可管理云同步服务。").TextColor(p.Muted).Wrap().FillWidth()
+			// TODO(mygo 1.0): .Background(p.Control) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(style.Width(style.Fill), style.Padding(12), style.Background(p.Control), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(10)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text("登录后可管理云同步服务。").Style(style.TextColor(p.Muted), style.Width(style.Fill))
 			})
 			return
 		}
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if m.sub.Subscribed {
-			m.card(c, p, func() {
-				heading(c, p, "同步", 600)
-				row(c, p, "手动操作", true, func() {
-					if primaryAction(c, p, "立即同步").Label("立即同步").Clicked() {
+			m.card(p, func() {
+				heading(p, "同步", 600)
+				row(p, "手动操作", true, func() {
+					primaryAction(p, "立即同步").Label("立即同步").OnClick(func() {
 						m.Host.SyncNow()
-					}
+					})
 					// How it went: the toast is in the main window, which is hidden
 					// while this one is open.
 					if m.SyncStatus != nil {
-						ui.Text(c, m.SyncStatus()).TextColor(p.Muted).FontSize(12).Wrap()
+						// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(m.SyncStatus()).Style(style.TextColor(p.Muted), style.FontSize(12))
 					}
 				})
 			})
 		}
 
-		m.card(c, p, func() {
-			heading(c, p, "订阅", 600)
-			row(c, p, "订阅状态", true, func() {
+		m.card(p, func() {
+			heading(p, "订阅", 600)
+			row(p, "订阅状态", true, func() {
 				color := p.Muted
 				if m.sub.Subscribed {
 					color = p.Blue
 				}
-				statusChip(c, p, m.sub.Status, color)
-				if panel.Button(c, p, "刷新", 4, 8, panel.FontBody).Label("刷新").Clicked() {
+				statusChip(p, m.sub.Status, color)
+				if panel.Button(p, "刷新", 4, 8, panel.FontBody).Label("刷新").Clicked() {
 					m.loadSubscription()
 				}
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.sub.Subscribed {
-				row(c, p, "套餐", true, func() { ui.Text(c, m.sub.Tier).TextColor(p.Text) })
-				row(c, p, "存储占用", true, func() { ui.Text(c, m.sub.Storage).TextColor(p.Text) })
-				row(c, p, "保留天数", true, func() { ui.Text(c, m.sub.Retention).TextColor(p.Text) })
-				row(c, p, "超限状态", true, func() {
+				row(p, "套餐", true, func() {
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.sub.Tier).Style(style.TextColor(p.Text))
+				})
+				row(p, "存储占用", true, func() {
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.sub.Storage).Style(style.TextColor(p.Text))
+				})
+				row(p, "保留天数", true, func() {
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.sub.Retention).Style(style.TextColor(p.Text))
+				})
+				row(p, "超限状态", true, func() {
 					col := p.Text
 					if m.sub.OverLimit {
 						col = p.Red
 					}
-					ui.Text(c, m.sub.Limit).TextColor(col)
+					// TODO(mygo 1.0): .TextColor(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.sub.Limit).Style(style.TextColor(col))
 				})
 			}
-			row(c, p, "兑换卡密", true, func() {
-				in := field(c, p, &m.redeem, "卡密输入", "输入卡密", 160, p.Control, false)
-				if primaryAction(c, p, "兑换").Disabled(m.redeemBusy).Label("兑换").Clicked() || in.Submitted() {
+			row(p, "兑换卡密", true, func() {
+				in := field(p, &m.redeem, "卡密输入", "输入卡密", 160, p.Control, false)
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+				if primaryAction(p, "兑换").Disabled(m.redeemBusy).Label("兑换").Clicked() || in.Submitted() {
 					m.redeemCard()
 				}
 			})
@@ -347,86 +405,99 @@ func (m *Model) cloud(c *ui.Context, p Palette) {
 	})
 }
 
-func (m *Model) passwordDialog(c *ui.Context, p Palette) {
+func (m *Model) passwordDialog(p Palette) {
 	if !m.forgot && !m.change {
 		return
 	}
-	label := func(s string) { ui.Text(c, s).FontSize(12).TextColor(p.Muted) }
+	label := func(s string) {
+		// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(s).Style(style.FontSize(12), style.TextColor(p.Muted))
+	}
 	// A dialog in its own right: built over the window and Modal, so that the
 	// focus goes into it, Tab goes round inside it, and what is behind it (the
 	// sign-in form, whose Enter signs in) takes no keys while it shows.
-	ui.Overlay(c, func() {
-		back := ui.Column(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.6)).Center().Modal()
-		if back.OverlayShortcut(0, ui.KeyEscape) {
+	ui.Overlay(func() {
+		back := ui.Column().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.Background(style.RGBA(0, 0, 0, 0.6)), style.Align(style.Center), style.Justify(style.Center)).Modal()
+		back.OverlayShortcut(0, ui.KeyEscape, func() {
 			m.closeDialogs()
-		}
+		})
 		back.Children(func() {
-			m.passwordForm(c, p, label)
+			m.passwordForm(p, label)
 		})
 	})
 }
 
 // passwordForm is the box of the password dialog.
-func (m *Model) passwordForm(c *ui.Context, p Palette, label func(string)) {
-	ui.Column(c).Width(392).Padding(18).Gap(12).Background(p.Panel).Border(1, p.Border).Radius(16).Children(func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
+func (m *Model) passwordForm(p Palette, label func(string)) {
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(style.Width(392), style.Padding(18), style.Gap(12), style.Background(p.Panel), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(16)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 			title := "找回密码"
 			if m.change {
 				title = "修改密码"
 			}
-			ui.Text(c, title).FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
-			ui.Text(c, "验证码会发送到你的邮箱，修改成功后需要重新登录。").TextColor(p.Muted).Wrap()
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(title).Style(style.FontSize(panel.FontTitle), style.FontWeight(600), style.TextColor(p.Text))
+			// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("验证码会发送到你的邮箱，修改成功后需要重新登录。").Style(style.TextColor(p.Muted))
 		})
-		ui.Column(c).FillWidth().Gap(10).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if m.forgot {
-				ui.Column(c).FillWidth().Gap(5).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 					label("邮箱")
-					field(c, p, &m.email, "找回邮箱", "请输入邮箱", 0, p.Background, false)
+					field(p, &m.email, "找回邮箱", "请输入邮箱", 0, p.Background, false)
 				})
 			} else {
-				ui.Column(c).FillWidth().Gap(5).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 					label("当前账号")
-					ui.Row(c).FillWidth().Padding(8, 10).Background(p.Background).Border(1, p.Border).Radius(8).Children(func() {
-						ui.Text(c, m.statusText).TextColor(p.Text)
+					// TODO(mygo 1.0): .Background(p.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Row().Style(style.Width(style.Fill), style.Padding(8, 10), style.Background(p.Background), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(8)).Children(func() {
+						// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(m.statusText).Style(style.TextColor(p.Text))
 					})
 				})
 			}
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 				label("验证码")
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Row(c).Grow(1).Children(func() {
-						field(c, p, &m.code, "验证码输入", "6 位邮箱验证码", 0, p.Background, false)
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Grow(1)).Children(func() {
+						field(p, &m.code, "验证码输入", "6 位邮箱验证码", 0, p.Background, false)
 					})
 					text := "发送验证码"
 					if m.cooldown > 0 {
 						text = fmt.Sprintf("%ds 后重发", m.cooldown)
 					}
-					if panel.Button(c, p, text, 6, 12, 14).Disabled(m.codeBusy || m.cooldown > 0).Label(text).Clicked() {
+					if panel.Button(p, text, 6, 12, 14).Disabled(m.codeBusy || m.cooldown > 0).Label(text).Clicked() {
 						m.sendCode()
 					}
 				})
 			})
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 				label("新密码")
-				field(c, p, &m.pw1, "新密码输入", "至少 8 位", 0, p.Background, true)
+				field(p, &m.pw1, "新密码输入", "至少 8 位", 0, p.Background, true)
 			})
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 				label("确认新密码")
-				field(c, p, &m.pw2, "确认新密码输入", "再次输入新密码", 0, p.Background, true)
+				field(p, &m.pw2, "确认新密码输入", "再次输入新密码", 0, p.Background, true)
 			})
 		})
-		ui.Box(c).FillWidth().Height(1).Background(p.Divider).Margin(6, 0, 0)
-		ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-			if panel.Button(c, p, "取消", 6, 12, 14).Label("取消").Clicked() {
+		// TODO(mygo 1.0): .Background(p.Divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Divider)).Margin(6, 0, 0)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Justify(style.End)).Children(func() {
+			if panel.Button(p, "取消", 6, 12, 14).Label("取消").Clicked() {
 				m.closeDialogs()
 			}
 			ok := "确认修改"
 			if m.forgot {
 				ok = "重置密码"
 			}
-			if ui.PrimaryButton(c, ok).Disabled(m.codeBusy).Clicked() {
+			ui.PrimaryButton(ok).Disabled(m.codeBusy).OnClick(func() {
 				m.submitPassword()
-			}
+			})
 		})
 	})
 }

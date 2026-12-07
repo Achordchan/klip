@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"klip/internal/panel"
 )
@@ -62,8 +63,8 @@ func (m *Model) open(url string) {
 // palette is the set of colours of the window, which has its own (the
 // AuthorWindowBackground family of AuthorInfoWindow.axaml).
 type palette struct {
-	Window, Panel, Border, Control, Hover, Pressed   ui.Color
-	Text, Muted, Dim, Accent, AccentSoft, Icon, Line ui.Color
+	Window, Panel, Border, Control, Hover, Pressed   style.Color
+	Text, Muted, Dim, Accent, AccentSoft, Icon, Line style.Color
 }
 
 func paletteFor(dark bool) palette {
@@ -78,9 +79,9 @@ var (
 	iconCache = map[string]*ui.SVG{}
 )
 
-func hex(c ui.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
+func hex(c style.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
 
-func icon(name, path string, color ui.Color, width float64) *ui.SVG {
+func icon(name, path string, color style.Color, width float64) *ui.SVG {
 	key := name + hex(color)
 	iconMu.Lock()
 	defer iconMu.Unlock()
@@ -105,103 +106,149 @@ const (
 )
 
 // View is the window's content.
-func (m *Model) View(c *ui.Context) {
-	panel.ApplyTypography(c)
+func (m *Model) View() {
+	c := ui.Current()
+	panel.ApplyTypography()
 	p := paletteFor(c.Theme().Dark)
-	c.Root().Background(panel.WindowBackdrop(p.Window))
+	// TODO(mygo 1.0): .Background(panel.WindowBackdrop(p.Window)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	c.Root().Style(style.Background(panel.WindowBackdrop(p.Window)))
 	m.mu.Lock()
 	avatar := m.avatar
 	m.mu.Unlock()
 
-	ui.Column(c).Fill().Padding(panel.WindowPadding).Gap(12).Background(p.Window).Border(1, p.Border).Radius(12).Clip().Children(func() {
+	// TODO(mygo 1.0): .Background(p.Window) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(panel.WindowPadding), style.Gap(12), style.Background(p.Window), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(12), style.Overflow(style.Clip)).Children(func() {
 		// title bar
-		ui.Row(c).FillWidth().Height(32).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "关于 Klip").FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text).Grow(1)
-			ui.Row(c).Height(28).MinWidth(70).Padding(0, 14).Center().Background(p.Control).Border(1, p.Border).Radius(10).Children(func() {
-				ui.Text(c, m.Version).FontSize(panel.FontCaption).TextColor(p.Muted)
+		ui.Row().Style(style.Width(style.Fill), style.Height(32), style.Gap(12), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("关于 Klip").Style(style.FontSize(panel.FontTitle), style.FontWeight(600), style.TextColor(p.Text), style.Grow(1))
+			// TODO(mygo 1.0): .Background(p.Control) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(style.Height(28), style.MinWidth(70), style.Padding(0, 14), style.Align(style.Center), style.Justify(style.Center), style.Background(p.Control), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(10)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.Version).Style(style.FontSize(panel.FontCaption), style.TextColor(p.Muted))
 			})
-			cl := ui.ButtonBase(c)
-			bg := ui.Transparent
+			cl := ui.ButtonBase()
+			bg := style.Transparent
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if cl.Hovered() {
 				bg = p.Hover
 			}
+			// TODO(mygo 1.0): .Center is an attribute now: put s.Center(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
 			cl.Size(28, 28).Radius(8).Background(bg).Center().Label("关闭").Children(func() {
-				ui.Image(c, icon("close", pathClose, p.Muted, 2.2)).Size(14, 14)
+				ui.Image(icon("close", pathClose, p.Muted, 2.2)).Size(14, 14)
 			})
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if cl.Clicked() && m.Close != nil {
 				m.Close()
 			}
 		})
 
 		// the author, and how to reach them
-		ui.Row(c).FillWidth().Height(148).Gap(14).Children(func() {
-			ui.Column(c).Width(136).FillHeight().Padding(14).Gap(8).Center().Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(func() {
-				ui.Row(c).Size(64, 64).Radius(12).Clip().Border(1, p.Border).Center().
-					Gradient(ui.Hex("#383838"), ui.Hex("#161616"), 135).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(148), style.Gap(14)).Children(func() {
+			// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(style.Width(136), style.Height(style.Fill), style.Padding(14), style.Gap(8), style.Align(style.Center), style.Justify(style.Center), style.Background(p.Panel), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(panel.CardRadius)).Children(func() {
+				// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Size(64, 64).Style(style.Radius(12), style.Overflow(style.Clip), style.BorderWidth(1), style.BorderColor(p.Border), style.Align(style.Center), style.Justify(style.Center), ui.GradientFill(ui.LinearGradient{From: style.Hex("#383838"), To: style.Hex("#161616"), Angle: 135})).Children(func() {
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if avatar != nil {
-						ui.Image(c, avatar).Size(64, 64).Fit(ui.Cover)
+						ui.Image(avatar).Fit(ui.Cover).Size(64, 64)
 					} else {
-						ui.Text(c, "A+").FontSize(22).FontWeight(600).TextColor(p.Accent)
+						// TODO(mygo 1.0): .TextColor(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text("A+").Style(style.FontSize(22), style.FontWeight(600), style.TextColor(p.Accent))
 					}
 				})
-				ui.Column(c).Gap(2).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Achord Chan").FontSize(panel.FontBody).TextColor(p.Text)
-					ui.Text(c, "Klip 作者").FontSize(12).TextColor(p.Muted)
+				ui.Column().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("Achord Chan").Style(style.FontSize(panel.FontBody), style.TextColor(p.Text))
+					// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("Klip 作者").Style(style.FontSize(12), style.TextColor(p.Muted))
 				})
 			})
-			ui.Column(c).Grow(1).FillHeight().Padding(14, 16).Gap(3).Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(func() {
-				ui.Row(c).Height(20).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "联系信息").FontSize(12).FontWeight(600).TextColor(p.Muted)
+			// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(style.Grow(1), style.Height(style.Fill), style.Padding(14, 16), style.Gap(3), style.Background(p.Panel), style.BorderWidth(1), style.BorderColor(p.Border), style.Radius(panel.CardRadius)).Children(func() {
+				ui.Row().Style(style.Height(20), style.Align(style.Center)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("联系信息").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Muted))
 				})
-				ui.Box(c).FillWidth().Height(1)
-				mail := ui.ButtonBase(c)
-				bg := ui.Transparent
+				ui.Box().Style(style.Width(style.Fill), style.Height(1))
+				mail := ui.ButtonBase()
+				bg := style.Transparent
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if mail.Hovered() {
 					bg = p.AccentSoft
 				}
-				mail.FillWidth().Height(30).Gap(12).Justify(ui.Start).AlignItems(ui.Center).Radius(8).Background(bg).Label(Email).Children(func() {
-					ui.Image(c, icon("mail", pathMail, p.Icon, 1.8)).Size(20, 20)
-					ui.Text(c, Email).FontSize(panel.FontBody).TextColor(p.Text)
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .AlignItems is an attribute now: put s.AlignItems(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Justify is an attribute now: put s.Justify(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .FillWidth is an attribute now: put s.FillWidth(…) in the element's Style, given a signal or a function of the state
+				mail.FillWidth().Height(30).Gap(12).Justify(style.Start).AlignItems(style.Center).Radius(8).Background(bg).Label(Email).Children(func() {
+					ui.Image(icon("mail", pathMail, p.Icon, 1.8)).Size(20, 20)
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(Email).Style(style.FontSize(panel.FontBody), style.TextColor(p.Text))
 				})
-				if mail.Clicked() {
+				mail.OnClick(func() {
 					m.open("mailto:" + Email)
-				}
-				ui.Box(c).FillWidth().Height(1).Background(p.Line)
-				ui.Row(c).FillWidth().Height(30).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Image(c, icon("phone", pathPhone, p.Icon, 1.8)).Size(20, 20)
-					ui.Text(c, "131 6023 5855").FontSize(panel.FontBody).TextColor(p.Text)
 				})
-				ui.Box(c).FillWidth().Height(1).Background(p.Line)
-				ui.Row(c).FillWidth().Height(22).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Image(c, icon("person", pathPerson, p.Icon, 1.8)).Size(18, 18)
-					ui.Text(c, "Independent Builder").FontSize(panel.FontCaption).TextColor(p.Muted)
+				// TODO(mygo 1.0): .Background(p.Line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Line))
+				ui.Row().Style(style.Width(style.Fill), style.Height(30), style.Gap(12), style.Align(style.Center)).Children(func() {
+					ui.Image(icon("phone", pathPhone, p.Icon, 1.8)).Size(20, 20)
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("131 6023 5855").Style(style.FontSize(panel.FontBody), style.TextColor(p.Text))
+				})
+				// TODO(mygo 1.0): .Background(p.Line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Line))
+				ui.Row().Style(style.Width(style.Fill), style.Height(22), style.Gap(12), style.Align(style.Center)).Children(func() {
+					ui.Image(icon("person", pathPerson, p.Icon, 1.8)).Size(18, 18)
+					// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("Independent Builder").Style(style.FontSize(panel.FontCaption), style.TextColor(p.Muted))
 				})
 			})
 		})
 
 		// links
-		ui.Row(c).FillWidth().Height(40).Gap(10).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(40), style.Gap(10)).Children(func() {
 			for _, l := range []struct{ name, label, path, url string }{
 				{"globe", "项目主页", pathGlobe, ProjectURL},
 				{"shield", "隐私条款", pathShield, PrivacyURL},
 				{"code", "开源许可", pathCode, LicenseURL},
 				{"heart", "赞助作者", pathHeart, SponsorURL},
 			} {
-				b := ui.ButtonBase(c)
+				b := ui.ButtonBase()
 				bg := p.Control
+				// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				switch {
 				case b.Pressed():
 					bg = p.Pressed
 				case b.Hovered():
 					bg = p.Hover
 				}
-				b.Grow(1).FillHeight().Padding(0, 9).Gap(6).AlignItems(ui.Center).Radius(panel.CardRadius).Border(1, p.Border).Background(bg).Label(l.label).Children(func() {
-					ui.Image(c, icon(l.name, l.path, p.Icon, 1.8)).Size(16, 16)
-					ui.Text(c, l.label).FontSize(panel.FontBody).TextColor(p.Text).SingleLine()
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .AlignItems is an attribute now: put s.AlignItems(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .FillHeight is an attribute now: put s.FillHeight(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
+				b.Grow(1).FillHeight().Padding(0, 9).Gap(6).AlignItems(style.Center).Radius(panel.CardRadius).Border(1, p.Border).Background(bg).Label(l.label).Children(func() {
+					ui.Image(icon(l.name, l.path, p.Icon, 1.8)).Size(16, 16)
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(l.label).Style(style.FontSize(panel.FontBody), style.TextColor(p.Text), style.SingleLine(true))
 				})
-				if b.Clicked() {
+				b.OnClick(func() {
 					m.open(l.url)
-				}
+				})
 			}
 		})
 	})

@@ -12,12 +12,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"klip/internal/model"
 	"klip/internal/panel"
 )
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // Model is the content of the window.
 type Model struct {
 	Item model.Item
@@ -233,13 +235,18 @@ func (m *Model) Text() string {
 }
 
 // View is the window's content.
-func (m *Model) View(c *ui.Context) {
-	panel.ApplyTypography(c)
+func (m *Model) View() {
+	c := ui.Current()
+	panel.ApplyTypography()
 	p := panel.PaletteFor(c.Theme().Dark)
-	c.Root().Background(panel.WindowBackdrop(p.Background))
+	// TODO(mygo 1.0): .Background(panel.WindowBackdrop(p.Background)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	c.Root().Style(style.Background(panel.WindowBackdrop(p.Background)))
 	it := m.Item
 
-	root := ui.Column(c).Fill().Padding(10).Background(p.PreviewBg).Border(1, p.Divider).Radius(12).Clip()
+	// TODO(mygo 1.0): .Background(p.PreviewBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10), style.Background(p.PreviewBg), style.BorderWidth(1), style.BorderColor(p.Divider), style.Radius(12), style.Overflow(style.Clip))
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	m.over = root.Hovered()
 	if m.wasOver && !m.over && m.Left != nil {
 		m.Left()
@@ -247,63 +254,79 @@ func (m *Model) View(c *ui.Context) {
 	m.wasOver = m.over
 	root.Children(func() {
 		files := Files(it)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if it.Kind != model.KindFileList || len(files) > 0 {
-			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
+			ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 				switch it.Kind {
 				case model.KindFileList:
-					m.fileList(c, p, files)
+					m.fileList(p, files)
 				case model.KindImage:
 					if m.Bitmap != nil {
-						ui.Image(c, m.Bitmap).Fill().Fit(ui.Contain)
+						ui.Image(m.Bitmap).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
 					}
 				default:
-					ui.Scroll(c).Fill().Children(func() {
+					ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 						// Selectable: the user may click in, select part of the text
 						// and copy it (the context menu, or the copy shortcut).
-						ui.Text(c, m.Text()).FontSize(13).TextColor(p.Text).Wrap().FillWidth().Selectable()
+						// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(m.Text()).Style(style.FontSize(13), style.TextColor(p.Text), style.Width(style.Fill)).Selectable()
 					})
 				}
 			})
-			ui.Box(c).FillWidth().Height(1).Background(p.Divider).Margin(8, 0)
+			// TODO(mygo 1.0): .Background(p.Divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Divider), style.Margin(8, 0))
 		}
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if it.Kind == model.KindImage && m.openable() {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					for _, action := range []struct {
 						label string
 						run   func(string)
 					}{{"查看原图", m.Open}, {"定位文件", m.Reveal}, {"另存为", m.SaveAs}} {
-						b := ui.ButtonBase(c)
+						b := ui.ButtonBase()
 						bg := p.Control
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 						if b.Hovered() {
 							bg = p.Hover
 						}
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+						// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
+						// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
+						// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
 						b.Padding(4, 10).Radius(8).Border(1, p.Divider).Background(bg).Label(action.label).Children(func() {
-							ui.Text(c, action.label).FontSize(panel.FontCaption).TextColor(p.Text)
+							// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text(action.label).Style(style.FontSize(panel.FontCaption), style.TextColor(p.Text))
 						})
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 						if b.Clicked() && action.run != nil {
 							action.run(model.Str(it.ImageFilePath))
 						}
 					}
 				})
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if src := m.Source(); src != "" || model.Str(it.SourceAppPath) != "" {
 				if src == "" {
 					src = "(未知来源)"
 				}
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					if m.icon != nil {
-						ui.Image(c, m.icon).Size(18, 18).Fit(ui.Cover)
+						ui.Image(m.icon).Fit(ui.Cover).Size(18, 18)
 					}
-					ui.Text(c, src).FontSize(11).TextColor(p.Muted).Wrap().Selectable()
+					// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(src).Style(style.FontSize(11), style.TextColor(p.Muted)).Selectable()
 				})
 			}
-			ui.Text(c, m.MetaLine).FontSize(11).TextColor(p.Muted).Wrap().Selectable()
-			ui.Text(c, m.Times()).FontSize(11).TextColor(p.Muted2).Wrap().Selectable()
+			// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(m.MetaLine).Style(style.FontSize(11), style.TextColor(p.Muted)).Selectable()
+			// TODO(mygo 1.0): .TextColor(p.Muted2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(m.Times()).Style(style.FontSize(11), style.TextColor(p.Muted2)).Selectable()
 			// A note may run to many lines: it scrolls past a few, so that the
 			// item stays in view.
-			ui.Scroll(c).FillWidth().MaxHeight(noteMaxH).Children(func() {
-				ui.Text(c, m.NoteLine()).FontSize(12).TextColor(p.Text).Wrap().FillWidth().Selectable()
+			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(noteMaxH)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.NoteLine()).Style(style.FontSize(12), style.TextColor(p.Text), style.Width(style.Fill)).Selectable()
 			})
 		})
 	})
@@ -323,19 +346,22 @@ func Files(it model.Item) []string {
 
 // fileList is the list of the files: the name, then the folder it is in. It
 // starts at the top for each item.
-func (m *Model) fileList(c *ui.Context, p panel.Palette, files []string) {
+func (m *Model) fileList(p panel.Palette, files []string) {
 	if m.filesOf != m.Item.ID {
 		m.filesOf = m.Item.ID
-		m.files.ScrollTo(0, ui.Start)
+		m.files.ScrollTo(0, style.Start)
 	}
 	m.files.Label = func(i int) string { return files[i] }
-	ui.List(c, &m.files, len(files), func(i int) {
+	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+	ui.List(&m.files, len(files), func(i int) {
 		f := files[i]
-		ui.Row(c).FillWidth().Height(fileRowH).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, filepath.Base(f)).FontSize(12).TextColor(p.Text).SingleLine().Ellipsis("…").MinWidth(0)
-			ui.Text(c, filepath.Dir(f)).FontSize(11).TextColor(p.Muted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+		ui.Row().Style(style.Width(style.Fill), style.Height(fileRowH), style.Gap(6), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(filepath.Base(f)).Style(style.FontSize(12), style.TextColor(p.Text), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
+			// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(filepath.Dir(f)).Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 		})
-	}).Fill()
+	}).Style(style.Width(style.Fill), style.Height(style.Fill))
 }
 
 // openable says that the original of the picture is there to open: it was

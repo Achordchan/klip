@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"klip/internal/panel"
@@ -154,87 +155,106 @@ func (m *Model) WindowClosed(k Kind) {
 
 // card is the Border of the windows: padding 16 over the colour of the
 // window.
-func frame(c *ui.Context, p panel.Palette, body func()) {
-	c.Root().Background(p.Background)
-	ui.Column(c).Fill().Padding(16).Gap(10).Background(p.Background).Children(body)
+func frame(p panel.Palette, body func()) {
+	c := ui.Current()
+	// TODO(mygo 1.0): .Background(p.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	c.Root().Style(s.Background(p.Background))
+	// TODO(mygo 1.0): .Background(p.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(10), s.Background(p.Background)).Children(body)
 }
 
-func button(c *ui.Context, p panel.Palette, label string) bool {
-	return panel.Button(c, p, label, 5, 11, panel.FontBody).Label(label).Clicked()
+func button(p panel.Palette, label string) bool {
+	return panel.Button(p, label, 5, 11, panel.FontBody).Label(label).Clicked()
 }
 
-func primary(c *ui.Context, p panel.Palette, label string) bool {
-	return panel.PrimaryButton(c, p, label).Clicked()
+func primary(p panel.Palette, label string) bool {
+	return panel.PrimaryButton(p, label).Clicked()
 }
 
-func footer(c *ui.Context, p panel.Palette, buttons func()) {
-	ui.Row(c).Grow(1)
-	buttonRow(c, p, buttons)
+func footer(p panel.Palette, buttons func()) {
+	ui.Row().Style(s.Grow(1))
+	buttonRow(p, buttons)
 }
 
 // buttonRow is the line and the buttons at the foot of a window, under what
 // grows to fill the rest of it.
-func buttonRow(c *ui.Context, p panel.Palette, buttons func()) {
-	ui.Box(c).FillWidth().Height(1).Background(p.Divider).Margin(10, 0, 0)
-	ui.Row(c).FillWidth().Gap(10).Justify(ui.End).Children(buttons)
+func buttonRow(p panel.Palette, buttons func()) {
+	// TODO(mygo 1.0): .Background(p.Divider) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Divider)).Margin(10, 0, 0)
+	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Justify(s.End)).Children(buttons)
 }
 
 // ViewCheck is the small window of a check under way.
-func (m *Model) ViewCheck(c *ui.Context) {
-	panel.ApplyTypography(c)
+func (m *Model) ViewCheck() {
+	c := ui.Current()
+	panel.ApplyTypography()
 	p := panel.PaletteFor(c.Theme().Dark)
-	c.Root().Background(ui.Transparent)
+	c.Root().Style(s.Background(s.Transparent))
 	st := m.Coordinator.State()
 	msg := st.Message
 	if msg == "" {
 		msg = "正在连接更新服务器，请稍候..."
 	}
-	panel.UseAccent(c, p)
-	ui.Column(c).Fill().Padding(16).Gap(12).Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(func() {
-		ui.Text(c, "检查更新中").FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
-		ui.Progress(c, -1).FillWidth().Height(6).Label("检查更新")
-		ui.Text(c, msg).FontSize(12).TextColor(p.Muted).Wrap()
+	panel.UseAccent(p)
+	// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12), s.Background(p.Panel), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(panel.CardRadius)).Children(func() {
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text("检查更新中").Style(s.FontSize(panel.FontTitle), s.FontWeight(600), s.TextColor(p.Text))
+		ui.ProgressBar(-1).Style(s.Width(s.Fill), s.Height(6)).Label("检查更新")
+		// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(msg).Style(s.FontSize(12), s.TextColor(p.Muted))
 	})
 }
 
 // ViewPrompt is the notice of a new version.
-func (m *Model) ViewPrompt(c *ui.Context) {
-	panel.ApplyTypography(c)
+func (m *Model) ViewPrompt() {
+	c := ui.Current()
+	panel.ApplyTypography()
 	p := panel.PaletteFor(c.Theme().Dark)
 	info := m.Coordinator.State().Info
 	if info == nil {
 		return
 	}
-	frame(c, p, func() {
-		ui.Text(c, m.Title(Prompt)).FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
+	frame(p, func() {
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(m.Title(Prompt)).Style(s.FontSize(panel.FontTitle), s.FontWeight(600), s.TextColor(p.Text))
 		// The notes take what the window has left above the buttons: the window
 		// is of a fixed size, and the buttons must stay inside it.
-		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(12).Gap(8).Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(func() {
-			ui.Text(c, "版本："+info.Version).TextColor(p.Text)
-			ui.Text(c, "更新内容：").TextColor(p.Muted)
-			ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(10).Background(p.Control).Border(1, p.Border).Radius(6).Children(func() {
+		// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(12), s.Gap(8), s.Background(p.Panel), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(panel.CardRadius)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("版本：" + info.Version).Style(s.TextColor(p.Text))
+			// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("更新内容：").Style(s.TextColor(p.Muted))
+			// TODO(mygo 1.0): .Background(p.Control) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(10), s.Background(p.Control), s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(6)).Children(func() {
 				notes := strings.TrimSpace(info.Notes)
 				if notes == "" {
 					notes = "（无）"
 				}
-				ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-					ui.Text(c, notes).TextColor(p.Text).Wrap().FillWidth().Selectable()
+				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(notes).Style(s.TextColor(p.Text), s.Width(s.Fill)).Selectable()
 				})
 			})
 		})
-		buttonRow(c, p, func() {
+		buttonRow(p, func() {
 			mandatory := m.mandatory()
-			if !mandatory && button(c, p, "稍后") {
+			if !mandatory && button(p, "稍后") {
 				m.Finish()
 			}
 			cancel := "取消"
 			if mandatory {
 				cancel = "退出"
 			}
-			if button(c, p, cancel) {
+			if button(p, cancel) {
 				m.Declined()
 			}
-			if primary(c, p, "立即更新") {
+			if primary(p, "立即更新") {
 				m.apply()
 			}
 		})
@@ -242,17 +262,19 @@ func (m *Model) ViewPrompt(c *ui.Context) {
 }
 
 // ViewProgress is the download.
-func (m *Model) ViewProgress(c *ui.Context) {
-	panel.ApplyTypography(c)
+func (m *Model) ViewProgress() {
+	c := ui.Current()
+	panel.ApplyTypography()
 	p := panel.PaletteFor(c.Theme().Dark)
 	st := m.Coordinator.State()
-	panel.UseAccent(c, p)
-	frame(c, p, func() {
+	panel.UseAccent(p)
+	frame(p, func() {
 		status := "正在下载..."
 		if st.Phase == update.Applying {
 			status = st.Message
 		}
-		ui.Text(c, status).FontSize(panel.FontBody).TextColor(p.Text).Wrap()
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(status).Style(s.FontSize(panel.FontBody), s.TextColor(p.Text))
 		value, detail := -1.0, ""
 		switch {
 		case st.Total > 0:
@@ -261,42 +283,48 @@ func (m *Model) ViewProgress(c *ui.Context) {
 		case st.Read > 0:
 			detail = size(st.Read)
 		}
-		ui.Progress(c, value).FillWidth().Height(6).Label("下载进度")
-		ui.Text(c, detail).FontSize(panel.FontCaption).TextColor(p.Muted)
+		ui.ProgressBar(value).Style(s.Width(s.Fill), s.Height(6)).Label("下载进度")
+		// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(detail).Style(s.FontSize(panel.FontCaption), s.TextColor(p.Muted))
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.Message != "" && st.Phase == update.Downloading {
-			ui.Text(c, st.Message).FontSize(panel.FontCaption).TextColor(p.Red).Wrap()
+			// TODO(mygo 1.0): .TextColor(p.Red) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(st.Message).Style(s.FontSize(panel.FontCaption), s.TextColor(p.Red))
 		}
 	})
 }
 
 // ViewMessage is a message: that there is nothing newer, or what went wrong.
-func (m *Model) ViewMessage(c *ui.Context) {
-	panel.ApplyTypography(c)
+func (m *Model) ViewMessage() {
+	c := ui.Current()
+	panel.ApplyTypography()
 	p := panel.PaletteFor(c.Theme().Dark)
 	st := m.Coordinator.State()
-	frame(c, p, func() {
-		ui.Text(c, st.Title).FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
+	frame(p, func() {
+		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(st.Title).Style(s.FontSize(panel.FontTitle), s.FontWeight(600), s.TextColor(p.Text))
 		// The message as text, as the other windows say things: a box around
 		// one line looked like an empty field. A long one scrolls.
-		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			ui.Text(c, st.Detail).TextColor(p.Text).Wrap().FillWidth().Selectable()
+		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(st.Detail).Style(s.TextColor(p.Text), s.Width(s.Fill)).Selectable()
 		})
-		footer(c, p, func() {
+		footer(p, func() {
 			if st.Phase == update.Problem && st.Info != nil {
 				// After a failed look the known update can still be installed.
 				retry := "重试"
 				if st.Check {
 					retry = "立即更新"
 				}
-				if button(c, p, retry) {
+				if button(p, retry) {
 					m.apply()
 				}
 			}
 			if m.mandatory() {
-				if primary(c, p, "退出") {
+				if primary(p, "退出") {
 					m.Host.Quit()
 				}
-			} else if primary(c, p, "确定") {
+			} else if primary(p, "确定") {
 				m.Finish()
 			}
 		})
@@ -305,16 +333,16 @@ func (m *Model) ViewMessage(c *ui.Context) {
 
 // View is the view of the window the state calls for, for a window that is
 // the only one (and for the tests).
-func (m *Model) View(c *ui.Context) {
+func (m *Model) View() {
 	switch m.Kind() {
 	case Check:
-		m.ViewCheck(c)
+		m.ViewCheck()
 	case Prompt:
-		m.ViewPrompt(c)
+		m.ViewPrompt()
 	case Progress:
-		m.ViewProgress(c)
+		m.ViewProgress()
 	case Message:
-		m.ViewMessage(c)
+		m.ViewMessage()
 	}
 }
 
