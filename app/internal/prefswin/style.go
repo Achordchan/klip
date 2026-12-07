@@ -4,15 +4,18 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"klip/internal/panel"
+	"klip/internal/look"
 )
 
 // primaryAction is the blue button of the window.
-func primaryAction(p Palette, label string) ui.Element {
-	return panel.PrimaryButton(p, label)
+func primaryAction(label string) ui.Element {
+	return look.PrimaryButton(label)
 }
 
-func statusChip(p Palette, label string, color s.Color) {
-	// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Row().Style(s.Padding(4, 8), s.Radius(5), s.Background(p.Hover), s.Align(s.Center)).Children(func() { ui.Text(label).Style(s.FontSize(12), s.TextColor(color), s.SingleLine(true)) })
+// statusChip is a small label in a colour: a text and a colour, each fixed
+// or following the model.
+func statusChip[V ui.StringValue, C s.ColorValue](label V, color C) {
+	ui.Row().Style(s.Padding(4, 8), s.Radius(5), s.Background(pal.Hover), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(s.FontSize(12), s.TextColor(color), s.SingleLine(true))
+	})
 }

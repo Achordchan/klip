@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"klip/internal/hotkey"
-	"klip/internal/panel"
+	"klip/internal/look"
 )
 
 // goos is runtime.GOOS unless a test sets it.
@@ -37,7 +37,7 @@ func (m *Model) startRecording() {
 	if m.recording {
 		return
 	}
-	m.recording, m.recordFocused = true, false
+	m.recording = true
 	_ = m.Host.SuspendShortcut(true)
 }
 
@@ -55,14 +55,14 @@ func (m *Model) stopRecording() {
 // recordKey takes a key pressed while recording. Modifiers alone are waited
 // past; Escape gives up; a combination that is refused is said and the
 // recorder goes on waiting.
-func (m *Model) recordKey(ev ui.InputEvent) bool {
-	if !m.recording || ev.Kind != ui.InputKeyDown || ev.Repeat {
+func (m *Model) recordKey(ev ui.KeyEvent) bool {
+	if !m.recording || ev.Repeat {
 		return false
 	}
 	key := ev.Key
-	if goos == "darwin" && ev.PhysicalKey != ui.KeyUnknown {
+	if goos == "darwin" && ev.Physical != ui.KeyUnknown {
 		// The keys of a Mac shortcut are places on the keyboard.
-		key = ev.PhysicalKey
+		key = ev.Physical
 	}
 	if key == ui.KeyUnknown {
 		return true // a modifier on its own: the key comes next
@@ -101,45 +101,62 @@ func (m *Model) recordKey(ev ui.InputEvent) bool {
 
 // shortcutRow is the line of the general page: the recorder and, for a
 // shortcut of the user's own, the way back to the default.
-func (m *Model) shortcutRow(p Palette) {
-	row(p, "唤出快捷键", false, func() {
-		text, col, edge := m.shortcutText(), p.Text, p.Border
-		if m.recording {
-			text, col, edge = "请按下新的快捷键", p.Muted, p.Blue
-		}
-		// TODO(mygo 1.0): .Background(p.Control) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Border(edge) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
-		box := ui.Row().Style(s.Width(180), s.Height(32), s.Padding(0, 10), s.Align(s.Center), s.Background(p.Control), s.BorderWidth(1), s.BorderColor(edge), s.Radius(6), s.Cursor(s.CursorPointer)).Focusable().FocusRing(false).Label("唤出快捷键").
-			HandleInput(m.recordKey)
+func (m *Model) shortcutRow() {
+	row("唤出快捷键", false, func() {
+		recording := m.is(func() bool { return m.recording })
+		// Made once: the recorder keeps the focus it is given, its text and
+		// colours following the model.
+		var box ui.Element
+		box = ui.Row().Style(s.Width(180), s.Height(32), s.Padding(0, 10), s.Align(s.Center), s.Background(pal.Control), s.BorderWidth(1),
+			s.BorderColor(func() s.Color {
+				if recording() {
+					return pal.Blue
+				}
+				return pal.Border
+			}), s.Radius(6), s.Cursor(s.CursorPointer)).Focusable().FocusRing(false).Label("唤出快捷键").
+			OnKey(func(ev ui.KeyEvent) bool {
+				if !m.recording {
+					return false
+				}
+				took := m.recordKey(ev)
+				m.changed()
+				return took
+			}).
+			// Clicking elsewhere, or leaving the window, ends the recording.
+			OnFocus(func(on bool) {
+				if !on && m.recording {
+					m.stopRecording()
+					m.changed()
+				}
+			}).
+			OnClick(m.do(func() {
+				if m.recording {
+					m.stopRecording()
+				} else {
+					m.startRecording()
+					box.Focus()
+				}
+			}))
 		box.Children(func() {
-			// TODO(mygo 1.0): .TextColor(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(text).Style(s.FontSize(panel.FontBody), s.TextColor(col), s.SingleLine(true))
+			ui.Text(func() string {
+				if recording() {
+					return "请按下新的快捷键"
+				}
+				return m.shortcutText()
+			}).Style(s.FontSize(look.FontBody), s.SingleLine(true), s.TextColor(func() s.Color {
+				if recording() {
+					return pal.Muted
+				}
+				return pal.Text
+			}))
 		})
-		box.OnClick(func() {
-			if m.recording {
-				m.stopRecording()
-			} else {
-				m.startRecording()
-				box.Focus()
-			}
+		ui.Show(recording, func() {
+			ui.Text("Esc 取消").Style(s.FontSize(look.FontCaption), s.TextColor(pal.Muted))
+		}, func() {
+			ui.Show(m.is(func() bool { return m.v.GlobalShortcut != "" }), func() {
+				look.Button("恢复默认", 5, 11, look.FontBody).Label("恢复默认快捷键").
+					OnClick(m.do(func() { m.v.GlobalShortcut = "" }))
+			})
 		})
-		// Clicking elsewhere, or leaving the window, ends the recording.
-		if m.recording {
-			if box.Focused() {
-				m.recordFocused = true
-			} else if m.recordFocused {
-				m.stopRecording()
-			}
-		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if m.recording {
-			// TODO(mygo 1.0): .TextColor(p.Muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text("Esc 取消").Style(s.FontSize(panel.FontCaption), s.TextColor(p.Muted))
-		} else if m.v.GlobalShortcut != "" {
-			if panel.Button(p, "恢复默认", 5, 11, panel.FontBody).Label("恢复默认快捷键").Clicked() {
-				m.v.GlobalShortcut = ""
-			}
-		}
 	})
 }

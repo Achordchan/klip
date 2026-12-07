@@ -35,6 +35,11 @@ func Apply(accent bool) {
 
 var blue = s.Hex("#3B82F6")
 
+// Caret is the colour of the caret of Klip's text inputs: the framework's
+// accent, as before 1.0, which paints it in the colour of the text. Give it
+// to each input, s.CaretColor(look.Caret).
+var Caret = s.LightDark(ui.LightTheme().Accent, ui.DarkTheme().Accent)
+
 // Backdrop is what the window's root paints behind the rounded content.
 // Windows' GDI surface does not composite alpha: paint the background there
 // and let DWM clip the outer window, rather than exposing transparent black.

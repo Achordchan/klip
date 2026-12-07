@@ -64,3 +64,45 @@ func TestInvalidSaveKeepsThemePreview(t *testing.T) {
 		t.Fatal("failed save committed or cleared preview")
 	}
 }
+
+// The two lists, chosen in with the pointer: the choice is the draft (and
+// the theme previews); discarding puts the saved one back in the list.
+func TestListsChooseDrafts(t *testing.T) {
+	r := newRig(t, "")
+	var previewed []string
+	r.m.PreviewTheme = func(v *string) {
+		if v != nil {
+			previewed = append(previewed, *v)
+		}
+	}
+	r.click("主题选择")
+	r.tt.Frame()
+	r.click("深色")
+	r.tt.Frame()
+	if r.m.v.Theme.Value != "Dark" || !r.m.Dirty() || len(previewed) != 1 || previewed[0] != "Dark" {
+		t.Fatalf("theme %+v, dirty %v, previewed %q", r.m.v.Theme, r.m.Dirty(), previewed)
+	}
+	if !r.has("深色") || r.has("跟随系统") {
+		t.Fatalf("the list does not show the choice: %q", r.tt.Texts())
+	}
+
+	r.click("货架")
+	r.click("触发键选择")
+	r.tt.Frame()
+	r.click("Alt")
+	r.tt.Frame()
+	if r.m.v.ShelfModifier.Value != "Alt" {
+		t.Fatalf("shelf key %+v", r.m.v.ShelfModifier)
+	}
+
+	r.m.RequestClose()
+	r.tt.Frame()
+	r.click("放弃修改")
+	if r.m.v.Theme.Value != "System" || r.m.v.ShelfModifier.Value != "Ctrl" || !r.has("Ctrl（推荐）") {
+		t.Fatalf("after discard: %+v %+v, texts %q", r.m.v.Theme, r.m.v.ShelfModifier, r.tt.Texts())
+	}
+	r.click("通用")
+	if !r.has("跟随系统") {
+		t.Fatalf("the theme list did not go back: %q", r.tt.Texts())
+	}
+}

@@ -87,7 +87,24 @@ func newRig(t *testing.T, base string) *rig {
 	r.m.Post = func(f func()) { r.mu.Lock(); r.posts = append(r.posts, f); r.mu.Unlock() }
 	r.m.Open()
 	r.tt = ui.NewTester(r.m.View, Width, Height)
+	t.Cleanup(func() {
+		if u := r.tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if u := r.tt.StaticEffects(); len(u) > 0 {
+			t.Errorf("static effects: %v", u)
+		}
+		if u := r.tt.OwnedWrites(); len(u) > 0 {
+			t.Errorf("owned writes: %v", u)
+		}
+	})
 	return r
+}
+
+// frame shows the model after the test changed it from outside the view.
+func (r *rig) frame() {
+	r.m.changed()
+	r.tt.Frame()
 }
 
 // settle waits for the background work and applies what it left.
@@ -250,7 +267,7 @@ func TestStorageAndSyncButtons(t *testing.T) {
 	r.tt.Frame()
 	r.click("云同步")
 	r.m.sub = account.Subscription{Subscribed: true, Status: "已订阅"}
-	r.tt.Frame()
+	r.frame()
 	r.click("立即同步")
 	if r.host.storage != 1 || r.host.sync != 1 {
 		t.Fatalf("%+v", r.host)
@@ -414,6 +431,7 @@ func TestAccountPageFollowsALoginTakenAwayInTheBackground(t *testing.T) {
 		t.Fatalf("signed in: %q", r.tt.Texts())
 	}
 	_ = r.set.Update(func(s *model.Settings) { syncclient.ClearAuthSession(s, false) }) // a refresh the server refused
+	r.m.Refresh()                                                                       // what the app does as the settings change behind the window
 	r.settle()
 	if r.has("退出登录") || !r.has("登录") {
 		t.Fatalf("the page still shows the account: %q", r.tt.Texts())
@@ -453,7 +471,7 @@ func TestPasswordDialogKeepsTheKeys(t *testing.T) {
 func TestFileExtensionsStayDraftWithoutSuccessToasts(t *testing.T) {
 	r := newRig(t, "")
 	r.click("内容")
-	r.tt.Scroll(300, 400, 0, 180)
+	r.tt.Scroll(ui.Point{X: 300, Y: 400}, 0, 180)
 	r.tt.Frame()
 	r.click("文件后缀列表")
 	r.tt.Key(ui.Cmd, ui.KeyA)
@@ -540,7 +558,7 @@ func TestCloudDetailsFollowSubscriptionState(t *testing.T) {
 	r.m.SyncStatus = func() string { return "同步失败" }
 	for _, state := range []account.Subscription{account.None("未订阅"), account.Loading(), account.None("查询失败")} {
 		r.m.sub = state
-		r.tt.Frame()
+		r.frame()
 		for _, hidden := range []string{"立即同步", "同步失败", "套餐", "存储占用", "保留天数", "超限状态"} {
 			if r.has(hidden) {
 				t.Fatalf("%s should hide %s", state.Status, hidden)
@@ -553,14 +571,14 @@ func TestCloudDetailsFollowSubscriptionState(t *testing.T) {
 		}
 	}
 	r.m.sub = account.Subscription{Subscribed: true, Status: "已订阅", Tier: "Mini", Storage: "1 MB / 1 GB", Retention: "30 天", Limit: "正常"}
-	r.tt.Frame()
+	r.frame()
 	for _, label := range []string{"立即同步", "套餐", "存储占用", "保留天数", "超限状态"} {
 		if !r.has(label) {
 			t.Fatalf("subscribed view missing %s", label)
 		}
 	}
 	r.m.sub = account.None("未订阅")
-	r.tt.Frame()
+	r.frame()
 	if r.has("套餐") {
 		t.Fatal("expired details remained")
 	}
@@ -632,7 +650,7 @@ func TestShortcutRecorder(t *testing.T) {
 		return func() {}, func() {}, nil
 	}
 	r.host.shortcut = "Cmd+Ctrl+2"
-	r.tt.Frame()
+	r.frame()
 	if _, ok := r.tt.Find("⌃⌘2"); !ok {
 		t.Fatalf("the shortcut in use is not shown: %q", r.tt.Texts())
 	}
@@ -672,13 +690,13 @@ func TestShortcutRecorder(t *testing.T) {
 
 	// The default, recorded or restored, is stored as "".
 	r.host.shortcut = "Cmd+Shift+V"
-	r.tt.Frame()
+	r.frame()
 	r.click("恢复默认")
 	if r.m.v.GlobalShortcut != "" {
 		t.Fatalf("restore: %q", r.m.v.GlobalShortcut)
 	}
 	r.m.v.GlobalShortcut = "Cmd+Shift+V"
-	r.tt.Frame()
+	r.frame()
 	r.click("⇧⌘V")
 	r.tt.Key(ui.Ctrl|ui.Super, ui.Key2)
 	r.tt.Frame()
@@ -695,7 +713,7 @@ func TestShortcutRecordingEndsOnAnotherTab(t *testing.T) {
 	old := goos
 	goos = "windows"
 	defer func() { goos = old }()
-	r.tt.Frame()
+	r.frame()
 	r.click("Ctrl+Alt+2")
 	if !r.m.recording {
 		t.Fatal("not recording")
@@ -716,7 +734,7 @@ func TestShortcutTakenWhileRecordingIsSaid(t *testing.T) {
 	old := goos
 	goos = "windows"
 	defer func() { goos = old }()
-	r.tt.Frame()
+	r.frame()
 	r.click("Ctrl+Alt+2")
 	r.tt.Key(0, ui.KeyEscape)
 	r.tt.Frame()
@@ -735,7 +753,7 @@ func TestRecordingTheSavedShortcutActivatesIt(t *testing.T) {
 	_ = r.set.Update(func(s *model.Settings) { s.SetGlobalShortcut("Ctrl+Alt+K") })
 	r.m.Open()
 	r.host.shortcut = "Ctrl+Alt+2" // the fallback
-	r.tt.Frame()
+	r.frame()
 	r.click("Ctrl+Alt+2")
 	r.tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
 	r.tt.Frame()
@@ -744,11 +762,59 @@ func TestRecordingTheSavedShortcutActivatesIt(t *testing.T) {
 	}
 	// Still taken: said.
 	r.host.shortcut, r.host.activateErr = "Ctrl+Alt+2", errors.New("Ctrl+Alt+K 仍被其他程序占用")
-	r.tt.Frame()
+	r.frame()
 	r.click("Ctrl+Alt+2")
 	r.tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
 	r.tt.Frame()
 	if r.m.toastMsg != "Ctrl+Alt+K 仍被其他程序占用" {
 		t.Fatalf("toast %q", r.m.toastMsg)
+	}
+}
+
+// Recording, then the window loses the focus (another program comes to the
+// front): the recording ends and the shortcut is taken back.
+func TestShortcutRecordingEndsAsTheWindowLosesTheFocus(t *testing.T) {
+	old := goos
+	goos = "windows"
+	defer func() { goos = old }()
+	r := newRig(t, "")
+	r.host.shortcut = "Ctrl+Alt+2"
+	r.frame()
+	r.click("Ctrl+Alt+2")
+	if !r.m.recording || !r.has("请按下新的快捷键") {
+		t.Fatalf("not recording: %q", r.tt.Texts())
+	}
+	r.tt.SetFocused(false)
+	r.tt.Frame()
+	if r.m.recording || len(r.host.suspended) != 2 || r.host.suspended[1] || r.has("请按下新的快捷键") {
+		t.Fatalf("recording %v, suspended %v, texts %q", r.m.recording, r.host.suspended, r.tt.Texts())
+	}
+}
+
+// A field shows its draft after the page is left and opened again, and what
+// is typed then still goes to the draft.
+func TestFieldsKeepTheirDraftAcrossPages(t *testing.T) {
+	r := newRig(t, "")
+	r.click("内容")
+	r.click("最大条目数")
+	r.tt.Key(ui.Cmd, ui.KeyA)
+	r.tt.Type("150")
+	r.click("货架")
+	r.click("内容")
+	if box := r.m.text(&r.m.v.MaxItems).Peek(); r.m.v.MaxItems != "150" || box != "150" {
+		t.Fatalf("draft %q, box %q", r.m.v.MaxItems, box)
+	}
+	r.click("最大条目数")
+	r.tt.Key(ui.Cmd, ui.KeyA)
+	r.tt.Type("160")
+	if r.m.v.MaxItems != "160" {
+		t.Fatalf("draft %q", r.m.v.MaxItems)
+	}
+	// Discarding puts the saved value back in the field.
+	r.m.RequestClose()
+	r.tt.Frame()
+	r.click("放弃修改")
+	if box := r.m.text(&r.m.v.MaxItems).Peek(); r.m.v.MaxItems != "200" || box != "200" {
+		t.Fatalf("after discard: %q, box %q", r.m.v.MaxItems, box)
 	}
 }

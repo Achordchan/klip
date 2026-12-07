@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"klip/internal/account"
 	"klip/internal/prefs"
 )
@@ -40,7 +42,9 @@ type Host interface {
 	ActivateShortcut(acc string) error
 }
 
-// Model is the state of the window.
+// Model is the state of the window. Its fields are the window's: they
+// change on its thread, and each change ends with changed, which has the
+// window show them (the entry points below call it themselves).
 type Model struct {
 	Prefs   *prefs.Controller
 	Account *account.Service
@@ -48,8 +52,6 @@ type Model struct {
 	subGen  int // moves whenever the subscription shown stops being the current one
 	// Post runs f on the UI thread (Window.Update). Tests may run it at once.
 	Post func(f func())
-	// Redraw asks for a frame (any goroutine); may be nil.
-	Redraw func()
 	// SyncStatus is the sync's last result, for the page (may be nil).
 	SyncStatus func() string
 	// SubscriptionChanged reports a confirmed answer about the subscription
@@ -64,14 +66,10 @@ type Model struct {
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 
-	tab       int
-	recording bool // the shortcut recorder waits for a combination
-	// recordFocused: the recorder has had the focus since it started, so
-	// losing it ends the recording.
-	recordFocused bool
-	v             prefs.View
-	observed      prefs.View
-	confirmClose  bool
+	recording    bool // the shortcut recorder waits for a combination
+	v            prefs.View
+	observed     prefs.View
+	confirmClose bool
 	// quitAfter, while the unsaved dialog is up for a quit, finishes the quit
 	// once the edits are saved or discarded (RequestQuit).
 	quitAfter func()
@@ -95,10 +93,15 @@ type Model struct {
 	mu     sync.Mutex
 	toasts []string
 
-	toastMsg   string
-	toastUntil time.Time
+	// toastMsg is the message shown at the bottom, for a while.
+	toastMsg    string
+	toastCancel func()
 
 	wg sync.WaitGroup
+
+	live *live
+	// ctx is the window's, once the view is made: it times the toasts.
+	ctx *ui.Context
 }
 
 // New returns a Model; call Open when the window is shown.
@@ -109,6 +112,7 @@ func New(p *prefs.Controller, a *account.Service, h Host) *Model {
 // Wait blocks until the calls running in the background are done (tests).
 func (m *Model) Wait() { m.wg.Wait() }
 
+// toast queues a message, which the next changed shows.
 func (m *Model) toast(msg string) {
 	if msg == "" {
 		return
@@ -116,9 +120,6 @@ func (m *Model) toast(msg string) {
 	m.mu.Lock()
 	m.toasts = append(m.toasts, msg)
 	m.mu.Unlock()
-	if m.Redraw != nil {
-		m.Redraw()
-	}
 }
 
 func (m *Model) takeToasts() []string {
@@ -144,6 +145,16 @@ func (m *Model) Open() {
 	if m.signedIn {
 		m.loadSubscription()
 	}
+	m.changed()
+}
+
+// Refresh brings the window up to date with what changed outside it: the
+// login, the saved settings, and what the host shows (the storage, the
+// shortcut in use, the sync). On the window's thread.
+func (m *Model) Refresh() {
+	m.followLogin()
+	m.followSettings()
+	m.changed()
 }
 
 // followLogin brings the account page in line with the login as it is: the
@@ -180,9 +191,7 @@ func (m *Model) async(work func(ctx context.Context) (done func())) {
 			if done != nil {
 				done()
 			}
-			if m.Redraw != nil {
-				m.Redraw()
-			}
+			m.changed()
 		})
 	}()
 }
@@ -311,9 +320,7 @@ func (m *Model) startCooldown(seconds int) {
 					return
 				}
 				m.cooldown--
-				if m.Redraw != nil {
-					m.Redraw()
-				}
+				m.changed()
 			})
 		}
 	}()
