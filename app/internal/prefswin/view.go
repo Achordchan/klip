@@ -4,9 +4,10 @@ import (
 	"fmt"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"klip/internal/panel"
+	"klip/internal/look"
 	"klip/internal/prefs"
 )
 
@@ -18,24 +19,27 @@ const (
 	toastFor   = 1100 * time.Millisecond
 )
 
-// View is the window's content.
-func (m *Model) View(c *ui.Context) {
-	panel.ApplyTypography(c)
-	p := panel.PaletteFor(c.Theme().Dark)
-	c.Root().Background(p.Background)
-	m.followLogin()
-	m.followSettings()
-	for _, msg := range m.takeToasts() {
-		m.toastMsg, m.toastUntil = msg, c.Now().Add(toastFor)
-	}
-	if m.toastMsg != "" {
-		if left := m.toastUntil.Sub(c.Now()); left > 0 {
-			c.After(left)
-		} else {
-			m.toastMsg = ""
-		}
-	}
-	c.OnShortcut(0, ui.KeyEscape, func() {
+// pal is the palette of the windows, each colour following the appearance.
+var pal = look.Colors
+
+var (
+	cardLook = s.Of(s.Width(s.Fill), s.Padding(14), s.Gap(8), s.Background(pal.Panel), s.BorderWidth(1),
+		s.BorderColor(pal.Border), s.Radius(look.CardRadius))
+	noteLook  = s.Of(s.Width(s.Fill), s.Background(pal.Control), s.BorderWidth(1), s.BorderColor(pal.Border), s.Radius(10))
+	textLook  = s.Of(s.TextColor(pal.Text))
+	mutedLook = s.Of(s.TextColor(pal.Muted))
+	divider   = s.Of(s.Width(s.Fill), s.Height(1), s.Background(pal.Divider))
+)
+
+// View is the window's content. It is made once; the model's changes show
+// through changed.
+func (m *Model) View() {
+	c := ui.Current()
+	m.ctx = c
+	look.Apply(false)
+	c.Root().Style(s.Background(pal.Background))
+	l := m.signals()
+	ui.Shortcut(0, ui.KeyEscape, m.do(func() {
 		if m.recording {
 			m.stopRecording() // Escape gives up the recording, and only that
 		} else if m.forgot || m.change {
@@ -43,101 +47,111 @@ func (m *Model) View(c *ui.Context) {
 		} else {
 			m.RequestClose()
 		}
-	})
-
-	ui.Box(c).Fill().Children(func() {
-		ui.Column(c).Fill().Padding(20).Gap(12).Background(p.Background).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "偏好设置").FontSize(18).FontWeight(600).TextColor(p.Text).Grow(1)
-				status := ""
-				if m.Dirty() {
-					status = "未保存"
-				}
-				if status != "" {
-					statusChip(c, p, status, p.Blue)
-				}
-			})
-			ui.Tabs(c, &m.tab, "通用", "内容", "货架", "云同步").TextColor(p.Text)
-			if m.recording && m.tab != 0 {
-				// The recorder is on the general page: away from it, nothing
-				// would end the wait, and the shortcut would stay let go.
-				m.stopRecording()
-			}
-			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).FillWidth().Padding(12, 0, 8).Gap(14).Children(func() {
-					switch m.tab {
-					case 0:
-						m.general(c, p)
-					case 1:
-						m.content(c, p)
-					case 2:
-						m.shelf(c, p)
-					default:
-						m.cloud(c, p)
-					}
-				})
-			})
-			ui.Box(c).FillWidth().Height(1).Background(p.Divider).Margin(10, 0, 0)
-			ui.Row(c).FillWidth().Margin(10, 0, 0).Gap(8).Justify(ui.End).Children(func() {
-				if m.Dirty() && primaryAction(c, p, "保存").Clicked() {
-					m.Save()
-				}
-				if panel.Button(c, p, "关闭", 5, 11, 14).Label("关闭").Clicked() {
-					m.RequestClose()
-				}
-			})
-		})
-		m.passwordDialog(c, p)
-		m.unsavedDialog(c, p)
-		if m.toastMsg != "" {
-			ui.Row(c).Absolute().Left(0).Right(0).Bottom(12).Justify(ui.Center).PassThrough().Children(func() {
-				ui.Row(c).Padding(8, 12).Radius(8).Background(p.ToastBg).Children(func() {
-					ui.Text(c, m.toastMsg).FontSize(panel.FontBody).TextColor(p.ToastText)
-				})
-			})
+	}))
+	// The recorder is on the general page: away from it, nothing would end
+	// the wait, and the shortcut would stay let go.
+	ui.Watch(l.tab.Get, func(tab, _ int) {
+		if tab != 0 && m.recording {
+			m.stopRecording()
+			m.changed()
 		}
 	})
+
+	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(12), s.Background(pal.Background)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Text("偏好设置").Style(s.FontSize(18), s.FontWeight(600), s.TextColor(pal.Text), s.Grow(1))
+				ui.Show(m.dirty, func() {
+					statusChip("未保存", pal.Blue)
+				})
+			})
+			ui.Tabs(l.tab, "通用", "内容", "货架", "云同步").Style(textLook)
+			ui.ScrollView().Style(s.Grow(1)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(14), s.Padding(12, 0, 8)).Children(func() {
+					ui.DynamicOn(l.tab.Get, func(tab int) {
+						switch tab {
+						case 0:
+							m.general()
+						case 1:
+							m.content()
+						case 2:
+							m.shelf()
+						default:
+							m.cloud()
+						}
+					})
+				})
+			})
+			ui.Box().Style(divider, s.Margin(10, 0, 0))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End), s.Margin(10, 0, 0)).Children(func() {
+				ui.Show(m.dirty, func() {
+					primaryAction("保存").OnClick(m.do(func() { m.Save() }))
+				})
+				look.Button("关闭", 5, 11, 14).Label("关闭").OnClick(m.do(m.RequestClose))
+			})
+		})
+		m.passwordDialog()
+		m.unsavedDialog()
+		ui.Show(func() bool { return l.toast.Get() != "" }, func() {
+			ui.Row().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(12), s.Justify(s.Center)).PassThrough(true).Children(func() {
+				ui.Row().Style(s.Padding(8, 12), s.Radius(8), s.Background(pal.ToastBg)).Children(func() {
+					ui.Text(l.toast).Style(s.FontSize(look.FontBody), s.TextColor(pal.ToastText))
+				})
+			})
+		})
+	})
+}
+
+// dirty says that there are edits to save.
+func (m *Model) dirty() bool {
+	m.watch()
+	return m.Dirty()
+}
+
+// is follows a condition on the model, for Show.
+func (m *Model) is(cond func() bool) func() bool {
+	return func() bool {
+		m.watch()
+		return cond()
+	}
 }
 
 // check edits the draft only; persistence is exclusively handled by Save.
-func (m *Model) check(c *ui.Context, p Palette, label string, on *bool) {
-	ui.Checkbox(c, on, label).TextColor(p.Text)
+func (m *Model) check(label string, on *bool) {
+	sig := m.flag(on)
+	ui.Checkbox(sig, label).Style(textLook).OnChange(m.do(func() { *on = sig.Peek() }))
 }
 
-// Palette is the colours of the windows.
-type Palette = panel.Palette
-
 // row is a label and a control side by side (StackPanel, Horizontal).
-func row(c *ui.Context, p Palette, label string, muted bool, body func()) {
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-		col := p.Text
+func row(label string, muted bool, body func()) {
+	ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+		col := pal.Text
 		if muted {
-			col = p.Muted
+			col = pal.Muted
 		}
-		ui.Text(c, label).Width(labelWidth).TextColor(col)
+		ui.Text(label).Style(s.Width(labelWidth), s.TextColor(col))
 		body()
 	})
 }
 
-func heading(c *ui.Context, p Palette, s string, weight int) {
-	ui.Text(c, s).FontSize(14).FontWeight(600).TextColor(p.Text)
+func heading(text string) {
+	ui.Text(text).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(pal.Text))
 }
 
 // field is a TextBox: a bordered box with the text inside, over the colour
-// of the control or of the window.
-func field(c *ui.Context, p Palette, value *string, label, hint string, width float32, over ui.Color, password bool) ui.Element {
-	var in ui.Element
-	box := ui.Row(c).Height(32).Padding(0, 10).AlignItems(ui.Center).Background(over).Border(1, p.Border).Radius(6)
+// of the control or of the window, editing the field at value.
+func (m *Model) field(value *string, label, hint string, width float32, over s.Color, password bool) *ui.TextInputElement {
+	var in *ui.TextInputElement
+	size := s.Width(s.Fill)
 	if width > 0 {
-		box.Width(width)
-	} else {
-		box.FillWidth()
+		size = s.Width(width)
 	}
-	box.Children(func() {
-		in = ui.TextInputBase(c, value).Grow(1).FontSize(panel.FontBody).TextColor(p.Text).Label(label).Placeholder(hint)
-		if password {
-			in.Password()
-		}
+	ui.Row().Style(s.Height(32), s.Padding(0, 10), s.Align(s.Center), s.Background(over), s.BorderWidth(1),
+		s.BorderColor(pal.Border), s.Radius(6), size).Children(func() {
+		sig := m.text(value)
+		in = ui.TextInputBase(sig).Placeholder(hint).OnChange(m.do(func() { *value = sig.Peek() }))
+		in.Password(password)
+		in.Style(s.Grow(1), s.FontSize(look.FontBody), s.TextColor(pal.Text), s.CaretColor(look.Caret)).Label(label)
 	})
 	return in
 }
@@ -159,274 +173,276 @@ func byDisplay(list []prefs.Option, display string) prefs.Option {
 	return list[0]
 }
 
-func (m *Model) general(c *ui.Context, p Palette) {
-	m.card(c, p, func() {
-		heading(c, p, "常规", 600)
-		m.check(c, p, "开机启动", &m.v.StartWithWindows)
-		row(c, p, "主题", false, func() {
-			sel := m.v.Theme.Display
-			if ui.Select(c, &sel, optionNames(prefs.Themes)).Label("主题选择").Width(180).Changed() {
-				m.selectTheme(byDisplay(prefs.Themes, sel))
-			}
+func (m *Model) general() {
+	m.card(func() {
+		heading("常规")
+		m.check("开机启动", &m.v.StartWithWindows)
+		row("主题", false, func() {
+			theme := m.signals().theme
+			ui.Select(theme, optionNames(prefs.Themes)).Label("主题选择").Style(s.Width(180)).
+				OnChange(m.do(func() { m.selectTheme(byDisplay(prefs.Themes, theme.Peek())) }))
 		})
-		m.shortcutRow(c, p)
-		row(c, p, "检查更新", false, func() {
-			if panel.Button(c, p, "检查", 5, 11, 14).Label("检查更新").Clicked() {
+		m.shortcutRow()
+		row("检查更新", false, func() {
+			look.Button("检查", 5, 11, 14).Label("检查更新").OnClick(m.do(func() {
 				if check := m.Host.CheckUpdates(); check != nil {
 					check()
 				}
-			}
+			}))
 		})
 	})
 }
 
-func (m *Model) content(c *ui.Context, p Palette) {
-	m.card(c, p, func() {
-		heading(c, p, "历史", 700)
-		m.check(c, p, "合并重复内容", &m.v.MergeDuplicates)
-		m.check(c, p, "收藏项不计入上限", &m.v.ExcludePinnedFromLimits)
-		row(c, p, "最大条目", false, func() {
-			field(c, p, &m.v.MaxItems, "最大条目数", "", 100, p.Control, false)
+func (m *Model) content() {
+	m.card(func() {
+		heading("历史")
+		m.check("合并重复内容", &m.v.MergeDuplicates)
+		m.check("收藏项不计入上限", &m.v.ExcludePinnedFromLimits)
+		row("最大条目", false, func() {
+			m.field(&m.v.MaxItems, "最大条目数", "", 100, pal.Control, false)
 		})
-		row(c, p, "最大容量（MB）", false, func() {
-			field(c, p, &m.v.MaxMegabytes, "最大容量 MB", "", 100, p.Control, false)
+		row("最大容量（MB）", false, func() {
+			m.field(&m.v.MaxMegabytes, "最大容量 MB", "", 100, pal.Control, false)
 		})
 	})
-	m.card(c, p, func() {
-		row(c, p, "存储位置", false, func() {
-			if panel.Button(c, p, "打开", 5, 11, 14).Label("打开存储位置").Clicked() {
-				m.Host.OpenStorage()
-			}
-			if panel.Button(c, p, "更改并迁移", 5, 11, panel.FontBody).Clicked() {
+	m.card(func() {
+		row("存储位置", false, func() {
+			look.Button("打开", 5, 11, 14).Label("打开存储位置").OnClick(m.do(m.Host.OpenStorage))
+			look.Button("更改并迁移", 5, 11, look.FontBody).OnClick(m.do(func() {
 				if m.Dirty() {
 					m.toast("请先保存或放弃设置修改，再迁移存储")
 				} else {
 					m.Host.ChangeStorage()
 				}
-			}
+			}))
 		})
-		ui.Text(c, m.Host.StorageLocation()).FontSize(panel.FontCaption).TextColor(p.Muted).Wrap().FillWidth()
+		ui.Text(func() string { m.watch(); return m.Host.StorageLocation() }).
+			Style(s.FontSize(look.FontCaption), s.TextColor(pal.Muted), s.Width(s.Fill))
 	})
-	m.card(c, p, func() {
-		heading(c, p, "捕获", 700)
-		m.check(c, p, "捕获文本", &m.v.CaptureText)
-		m.check(c, p, "捕获图片", &m.v.CaptureImages)
-		if m.v.CaptureImages {
-			m.check(c, p, "图片以 WebP 存储（无损）", &m.v.StoreImagesAsWebP)
-		}
-		m.check(c, p, "捕获文件", &m.v.CaptureFiles)
-		if m.v.CaptureFiles {
-			row(c, p, "文件后缀", false, func() {
-				field(c, p, &m.v.CaptureFileExtensions, "文件后缀列表", ".pdf,.docx,.txt（留空=全部）", 240, p.Control, false)
+	m.card(func() {
+		heading("捕获")
+		m.check("捕获文本", &m.v.CaptureText)
+		m.check("捕获图片", &m.v.CaptureImages)
+		ui.Show(m.flag(&m.v.CaptureImages), func() {
+			m.check("图片以 WebP 存储（无损）", &m.v.StoreImagesAsWebP)
+		})
+		m.check("捕获文件", &m.v.CaptureFiles)
+		ui.Show(m.flag(&m.v.CaptureFiles), func() {
+			row("文件后缀", false, func() {
+				m.field(&m.v.CaptureFileExtensions, "文件后缀列表", ".pdf,.docx,.txt（留空=全部）", 240, pal.Control, false)
 			})
-			row(c, p, "单文件上限（MB）", false, func() {
-				field(c, p, &m.v.CaptureFileMaxMegabytes, "单文件上限 MB", "20", 100, p.Control, false)
+			row("单文件上限（MB）", false, func() {
+				m.field(&m.v.CaptureFileMaxMegabytes, "单文件上限 MB", "20", 100, pal.Control, false)
 			})
-		}
+		})
 	})
 }
 
-func (m *Model) shelf(c *ui.Context, p Palette) {
-	m.card(c, p, func() {
-		m.check(c, p, "启用货架", &m.v.ShelfEnabled)
-		if !m.v.ShelfEnabled {
-			return
-		}
-		row(c, p, "触发键", false, func() {
-			sel := m.v.ShelfModifier.Display
-			if ui.Select(c, &sel, optionNames(prefs.ShelfModifiers)).Label("触发键选择").Width(220).Changed() {
-				m.v.ShelfModifier = byDisplay(prefs.ShelfModifiers, sel)
+func (m *Model) shelf() {
+	m.card(func() {
+		m.check("启用货架", &m.v.ShelfEnabled)
+		ui.Show(m.flag(&m.v.ShelfEnabled), func() {
+			row("触发键", false, func() {
+				mod := m.signals().shelfModifier
+				ui.Select(mod, optionNames(prefs.ShelfModifiers)).Label("触发键选择").Style(s.Width(220)).
+					OnChange(m.do(func() { m.v.ShelfModifier = byDisplay(prefs.ShelfModifiers, mod.Peek()) }))
+			})
+			ui.Row().Style(noteLook, s.Padding(10)).Children(func() {
+				ui.Text("按住触发键，在任意位置按住鼠标左键并快速左右摇晃，即可唤出货架窗口。").
+					Style(s.FontSize(12), s.TextColor(pal.Muted), s.Width(s.Fill))
+			})
+		})
+	})
+}
+
+func (m *Model) card(body func()) {
+	ui.Column().Style(cardLook).Children(body)
+}
+
+// signedInNow is whether the account page shows an account, followed.
+func (m *Model) signedInNow() bool {
+	m.watch()
+	return m.signedIn
+}
+
+func (m *Model) cloud() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+		// Made anew only as the user signs in or out: a refresh of the plan
+		// leaves the page, and what is typed in it, alone.
+		ui.DynamicOn(m.signedInNow, func(signedIn bool) {
+			m.account(signedIn)
+			if !signedIn {
+				ui.Row().Style(noteLook, s.Padding(12)).Children(func() {
+					ui.Text("登录后可管理云同步服务。").Style(s.TextColor(pal.Muted), s.Width(s.Fill))
+				})
+				return
 			}
-		})
-		ui.Row(c).FillWidth().Padding(10).Background(p.Control).Border(1, p.Border).Radius(10).Children(func() {
-			ui.Text(c, "按住触发键，在任意位置按住鼠标左键并快速左右摇晃，即可唤出货架窗口。").
-				FontSize(12).TextColor(p.Muted).Wrap().FillWidth()
+			ui.Show(m.is(func() bool { return m.sub.Subscribed }), func() {
+				m.card(func() {
+					heading("同步")
+					row("手动操作", true, func() {
+						primaryAction("立即同步").Label("立即同步").OnClick(m.do(m.Host.SyncNow))
+						// How it went: the toast is in the main window, which is
+						// hidden while this one is open.
+						if m.SyncStatus != nil {
+							ui.Text(func() string { m.watch(); return m.SyncStatus() }).Style(s.TextColor(pal.Muted), s.FontSize(12))
+						}
+					})
+				})
+			})
+			m.subscription()
 		})
 	})
 }
 
-func (m *Model) card(c *ui.Context, p Palette, body func()) {
-	ui.Column(c).FillWidth().Padding(14).Gap(8).Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(body)
-}
-
-func (m *Model) cloud(c *ui.Context, p Palette) {
-	ui.Column(c).FillWidth().Gap(16).Children(func() {
-		m.card(c, p, func() {
-			heading(c, p, "账户", 600)
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-				ui.Text(c, "登录状态").Width(labelWidth).TextColor(p.Muted)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
-					ui.Text(c, m.statusText).TextColor(p.Text).Wrap()
-					if !m.signedIn {
-						m.card(c, p, func() {
-							field(c, p, &m.email, "邮箱地址", "请输入邮箱", 0, p.Background, false)
-							in := field(c, p, &m.password, "密码输入", "请输入密码", 0, p.Background, true)
-							if in.Submitted() {
-								m.signIn(false)
-							}
-							ui.Row(c).Gap(8).Children(func() {
-								if primaryAction(c, p, "登录").Disabled(m.authBusy).Label("登录").Clicked() {
-									m.signIn(false)
-								}
-								if panel.Button(c, p, "注册", 6, 12, panel.FontBody).Disabled(m.authBusy).Label("注册").Clicked() {
-									m.signIn(true)
-								}
-								if panel.Button(c, p, "忘记密码", 6, 12, panel.FontBody).Label("忘记密码").Clicked() {
-									m.openForgot()
-								}
-							})
+func (m *Model) account(signedIn bool) {
+	m.card(func() {
+		heading("账户")
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
+			ui.Text("登录状态").Style(s.Width(labelWidth), s.TextColor(pal.Muted))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+				ui.Text(func() string { m.watch(); return m.statusText }).Style(textLook)
+				busy := m.is(func() bool { return m.authBusy })
+				if !signedIn {
+					m.card(func() {
+						m.field(&m.email, "邮箱地址", "请输入邮箱", 0, pal.Background, false)
+						m.field(&m.password, "密码输入", "请输入密码", 0, pal.Background, true).
+							OnSubmit(m.do(func() { m.signIn(false) }))
+						ui.Row().Style(s.Gap(8)).Children(func() {
+							primaryAction("登录").Disabled(busy).Label("登录").OnClick(m.do(func() { m.signIn(false) }))
+							look.Button("注册", 6, 12, look.FontBody).Disabled(busy).Label("注册").OnClick(m.do(func() { m.signIn(true) }))
+							look.Button("忘记密码", 6, 12, look.FontBody).Label("忘记密码").OnClick(m.do(m.openForgot))
 						})
-					} else {
-						ui.Row(c).Gap(8).Children(func() {
-							if panel.Button(c, p, "退出登录", 6, 12, panel.FontBody).Label("退出登录").Clicked() {
-								m.signOut()
-							}
-							if panel.Button(c, p, "修改密码", 6, 12, panel.FontBody).Label("修改密码").Clicked() {
-								m.openChange()
-							}
-						})
-					}
-				})
-			})
-		})
-
-		if !m.signedIn {
-			ui.Row(c).FillWidth().Padding(12).Background(p.Control).Border(1, p.Border).Radius(10).Children(func() {
-				ui.Text(c, "登录后可管理云同步服务。").TextColor(p.Muted).Wrap().FillWidth()
-			})
-			return
-		}
-
-		if m.sub.Subscribed {
-			m.card(c, p, func() {
-				heading(c, p, "同步", 600)
-				row(c, p, "手动操作", true, func() {
-					if primaryAction(c, p, "立即同步").Label("立即同步").Clicked() {
-						m.Host.SyncNow()
-					}
-					// How it went: the toast is in the main window, which is hidden
-					// while this one is open.
-					if m.SyncStatus != nil {
-						ui.Text(c, m.SyncStatus()).TextColor(p.Muted).FontSize(12).Wrap()
-					}
-				})
-			})
-		}
-
-		m.card(c, p, func() {
-			heading(c, p, "订阅", 600)
-			row(c, p, "订阅状态", true, func() {
-				color := p.Muted
-				if m.sub.Subscribed {
-					color = p.Blue
+					})
+					return
 				}
-				statusChip(c, p, m.sub.Status, color)
-				if panel.Button(c, p, "刷新", 4, 8, panel.FontBody).Label("刷新").Clicked() {
-					m.loadSubscription()
-				}
-			})
-			if m.sub.Subscribed {
-				row(c, p, "套餐", true, func() { ui.Text(c, m.sub.Tier).TextColor(p.Text) })
-				row(c, p, "存储占用", true, func() { ui.Text(c, m.sub.Storage).TextColor(p.Text) })
-				row(c, p, "保留天数", true, func() { ui.Text(c, m.sub.Retention).TextColor(p.Text) })
-				row(c, p, "超限状态", true, func() {
-					col := p.Text
-					if m.sub.OverLimit {
-						col = p.Red
-					}
-					ui.Text(c, m.sub.Limit).TextColor(col)
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					look.Button("退出登录", 6, 12, look.FontBody).Label("退出登录").OnClick(m.do(m.signOut))
+					look.Button("修改密码", 6, 12, look.FontBody).Label("修改密码").OnClick(m.do(m.openChange))
 				})
-			}
-			row(c, p, "兑换卡密", true, func() {
-				in := field(c, p, &m.redeem, "卡密输入", "输入卡密", 160, p.Control, false)
-				if primaryAction(c, p, "兑换").Disabled(m.redeemBusy).Label("兑换").Clicked() || in.Submitted() {
-					m.redeemCard()
-				}
 			})
 		})
 	})
 }
 
-func (m *Model) passwordDialog(c *ui.Context, p Palette) {
-	if !m.forgot && !m.change {
-		return
+func (m *Model) subscription() {
+	m.card(func() {
+		heading("订阅")
+		row("订阅状态", true, func() {
+			statusChip(func() string { m.watch(); return m.sub.Status }, func() s.Color {
+				if m.watch(); m.sub.Subscribed {
+					return pal.Blue
+				}
+				return pal.Muted
+			})
+			look.Button("刷新", 4, 8, look.FontBody).Label("刷新").OnClick(m.do(m.loadSubscription))
+		})
+		ui.Show(m.is(func() bool { return m.sub.Subscribed }), func() {
+			detail := func(label string, value func() string) {
+				row(label, true, func() {
+					ui.Text(func() string { m.watch(); return value() }).Style(textLook)
+				})
+			}
+			detail("套餐", func() string { return m.sub.Tier })
+			detail("存储占用", func() string { return m.sub.Storage })
+			detail("保留天数", func() string { return m.sub.Retention })
+			row("超限状态", true, func() {
+				ui.Text(func() string { m.watch(); return m.sub.Limit }).Style(s.TextColor(func() s.Color {
+					if m.watch(); m.sub.OverLimit {
+						return pal.Red
+					}
+					return pal.Text
+				}))
+			})
+		})
+		row("兑换卡密", true, func() {
+			redeem := m.do(m.redeemCard)
+			m.field(&m.redeem, "卡密输入", "输入卡密", 160, pal.Control, false).OnSubmit(redeem)
+			primaryAction("兑换").Disabled(m.is(func() bool { return m.redeemBusy })).Label("兑换").OnClick(redeem)
+		})
+	})
+}
+
+func (m *Model) passwordDialog() {
+	label := func(text string) {
+		ui.Text(text).Style(s.FontSize(12), s.TextColor(pal.Muted))
 	}
-	label := func(s string) { ui.Text(c, s).FontSize(12).TextColor(p.Muted) }
-	// A dialog in its own right: built over the window and Modal, so that the
-	// focus goes into it, Tab goes round inside it, and what is behind it (the
-	// sign-in form, whose Enter signs in) takes no keys while it shows.
-	ui.Overlay(c, func() {
-		back := ui.Column(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.6)).Center().Modal()
-		if back.OverlayShortcut(0, ui.KeyEscape) {
-			m.closeDialogs()
-		}
-		back.Children(func() {
-			m.passwordForm(c, p, label)
+	ui.Show(m.is(func() bool { return m.forgot || m.change }), func() {
+		// A dialog in its own right: built over the window and Modal, so that
+		// the focus goes into it, Tab goes round inside it, and what is behind
+		// it (the sign-in form, whose Enter signs in) takes no keys while it
+		// shows.
+		ui.Overlay(func() {
+			ui.Column().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Background(s.RGBA(0, 0, 0, 0.6)),
+				s.Align(s.Center), s.Justify(s.Center)).Modal().
+				OverlayShortcut(0, ui.KeyEscape, m.do(m.closeDialogs)).
+				Children(func() {
+					m.passwordForm(label)
+				})
 		})
 	})
 }
 
 // passwordForm is the box of the password dialog.
-func (m *Model) passwordForm(c *ui.Context, p Palette, label func(string)) {
-	ui.Column(c).Width(392).Padding(18).Gap(12).Background(p.Panel).Border(1, p.Border).Radius(16).Children(func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			title := "找回密码"
-			if m.change {
-				title = "修改密码"
-			}
-			ui.Text(c, title).FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
-			ui.Text(c, "验证码会发送到你的邮箱，修改成功后需要重新登录。").TextColor(p.Muted).Wrap()
+func (m *Model) passwordForm(label func(string)) {
+	ui.Column().Style(s.Width(392), s.Padding(18), s.Gap(12), s.Background(pal.Panel), s.BorderWidth(1), s.BorderColor(pal.Border), s.Radius(16)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(func() string {
+				if m.watch(); m.change {
+					return "修改密码"
+				}
+				return "找回密码"
+			}).Style(s.FontSize(look.FontTitle), s.FontWeight(600), s.TextColor(pal.Text))
+			ui.Text("验证码会发送到你的邮箱，修改成功后需要重新登录。").Style(mutedLook)
 		})
-		ui.Column(c).FillWidth().Gap(10).Children(func() {
-			if m.forgot {
-				ui.Column(c).FillWidth().Gap(5).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+			ui.Show(m.is(func() bool { return m.forgot }), func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 					label("邮箱")
-					field(c, p, &m.email, "找回邮箱", "请输入邮箱", 0, p.Background, false)
+					m.field(&m.email, "找回邮箱", "请输入邮箱", 0, pal.Background, false)
 				})
-			} else {
-				ui.Column(c).FillWidth().Gap(5).Children(func() {
+			}, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 					label("当前账号")
-					ui.Row(c).FillWidth().Padding(8, 10).Background(p.Background).Border(1, p.Border).Radius(8).Children(func() {
-						ui.Text(c, m.statusText).TextColor(p.Text)
+					ui.Row().Style(s.Width(s.Fill), s.Padding(8, 10), s.Background(pal.Background), s.BorderWidth(1), s.BorderColor(pal.Border), s.Radius(8)).Children(func() {
+						ui.Text(func() string { m.watch(); return m.statusText }).Style(textLook)
 					})
 				})
-			}
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
+			})
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				label("验证码")
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Row(c).Grow(1).Children(func() {
-						field(c, p, &m.code, "验证码输入", "6 位邮箱验证码", 0, p.Background, false)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Grow(1)).Children(func() {
+						m.field(&m.code, "验证码输入", "6 位邮箱验证码", 0, pal.Background, false)
 					})
-					text := "发送验证码"
-					if m.cooldown > 0 {
-						text = fmt.Sprintf("%ds 后重发", m.cooldown)
+					text := func() string {
+						if m.watch(); m.cooldown > 0 {
+							return fmt.Sprintf("%ds 后重发", m.cooldown)
+						}
+						return "发送验证码"
 					}
-					if panel.Button(c, p, text, 6, 12, 14).Disabled(m.codeBusy || m.cooldown > 0).Label(text).Clicked() {
-						m.sendCode()
-					}
+					look.Button(text, 6, 12, 14).Disabled(m.is(func() bool { return m.codeBusy || m.cooldown > 0 })).Label(text).
+						OnClick(m.do(m.sendCode))
 				})
 			})
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				label("新密码")
-				field(c, p, &m.pw1, "新密码输入", "至少 8 位", 0, p.Background, true)
+				m.field(&m.pw1, "新密码输入", "至少 8 位", 0, pal.Background, true)
 			})
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				label("确认新密码")
-				field(c, p, &m.pw2, "确认新密码输入", "再次输入新密码", 0, p.Background, true)
+				m.field(&m.pw2, "确认新密码输入", "再次输入新密码", 0, pal.Background, true)
 			})
 		})
-		ui.Box(c).FillWidth().Height(1).Background(p.Divider).Margin(6, 0, 0)
-		ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-			if panel.Button(c, p, "取消", 6, 12, 14).Label("取消").Clicked() {
-				m.closeDialogs()
-			}
-			ok := "确认修改"
-			if m.forgot {
-				ok = "重置密码"
-			}
-			if ui.PrimaryButton(c, ok).Disabled(m.codeBusy).Clicked() {
-				m.submitPassword()
-			}
+		ui.Box().Style(divider, s.Margin(6, 0, 0))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+			look.Button("取消", 6, 12, 14).Label("取消").OnClick(m.do(m.closeDialogs))
+			ui.PrimaryButton(func() string {
+				if m.watch(); m.forgot {
+					return "重置密码"
+				}
+				return "确认修改"
+			}).Disabled(m.is(func() bool { return m.codeBusy })).OnClick(m.do(m.submitPassword))
 		})
 	})
 }

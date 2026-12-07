@@ -193,11 +193,27 @@ func newRig(t *testing.T, paths ...string) *rig {
 	h := &fakeHost{}
 	m := New(h)
 	m.AddFiles(paths)
-	return &rig{t: t, m: m, h: h, tt: ui.NewTester(m.View, CompactSize, CompactSize)}
+	tt := ui.NewTester(m.View, CompactSize, CompactSize)
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if u := tt.StaticEffects(); len(u) > 0 {
+			t.Errorf("static effects: %v", u)
+		}
+		if u := tt.OwnedWrites(); len(u) > 0 {
+			t.Errorf("owned writes: %v", u)
+		}
+	})
+	return &rig{t: t, m: m, h: h, tt: tt}
 }
 
 func (r *rig) frame() {
-	r.tt.SetSize(map[bool]int{false: CompactSize, true: ExpandedSize}[r.m.Expanded], map[bool]int{false: CompactSize, true: ExpandedSize}[r.m.Expanded])
+	size := float32(CompactSize)
+	if r.m.Expanded {
+		size = ExpandedSize
+	}
+	r.tt.Resize(size, size)
 	r.tt.Frame()
 }
 
@@ -205,7 +221,9 @@ func (r *rig) click(s string, mods ...ui.Modifiers) {
 	r.t.Helper()
 	var err error
 	if len(mods) > 0 {
-		err = r.tt.ClickWith(mods[0], s)
+		r.tt.HoldModifiers(mods[0])
+		err = r.tt.Click(s)
+		r.tt.HoldModifiers(0)
 	} else {
 		err = r.tt.Click(s)
 	}
@@ -216,12 +234,12 @@ func (r *rig) click(s string, mods ...ui.Modifiers) {
 
 func TestViewEmptyAndClose(t *testing.T) {
 	r := newRig(t)
-	// An empty shelf is a bare card, as in the old window: the hint is the
-	// title of the opened one.
-	if r.tt.HasText("放置你的内容项") || !r.tt.HasText("×") {
+	// An empty shelf shows where to drop, not the title of the opened one,
+	// and the close button in the corner.
+	if r.tt.HasText("放置你的内容项") || !r.tt.HasText("拖入文件") || !r.tt.HasText("关闭") {
 		t.Fatalf("%q", r.tt.Texts())
 	}
-	r.click("×")
+	r.click("关闭")
 	if r.h.closed != 1 || len(r.m.Items) != 0 || r.m.Pinned {
 		t.Fatalf("closed %d", r.h.closed)
 	}
@@ -356,5 +374,76 @@ func TestManyFilesAreNotAllDrawn(t *testing.T) {
 	}
 	if n := len(r.tt.Texts()); n > 400 {
 		t.Fatalf("%d texts drawn for 3000 files: the list is not virtualized", n)
+	}
+}
+
+// Files dragged over the shelf light it up; dropped, they are on it, and the
+// window made before shows them.
+func TestDroppedFilesShow(t *testing.T) {
+	dir := t.TempDir()
+	r := newRig(t)
+	at := ui.Point{X: CompactSize / 2, Y: CompactSize / 2}
+	data, err := transfer.FileData(file(t, dir, "dropped.txt", 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.tt.DragData(at, data, transfer.Copy) {
+		t.Fatal("the shelf does not take files")
+	}
+	r.tt.Frame()
+	if !r.tt.HasText("松开以放入") {
+		t.Fatalf("no hint while dragging: %q", r.tt.Texts())
+	}
+	if op := r.tt.DropData(at, data, transfer.Copy); op != transfer.Copy {
+		t.Fatalf("the drop was refused: %v", op)
+	}
+	r.frame()
+	if r.tt.HasText("松开以放入") || !r.tt.HasText("dropped.txt") || len(r.m.Items) != 1 {
+		t.Fatalf("after the drop: %q %+v", r.tt.Texts(), r.m.Items)
+	}
+}
+
+// Dragging a file that is not chosen out of the list chooses it and takes
+// it; the row it started from changes under the drag, and the drag still
+// goes out and ends.
+func TestDraggingAFileOutOfTheList(t *testing.T) {
+	dir := t.TempDir()
+	r := newRig(t, file(t, dir, "a.pdf", 1024), file(t, dir, "b.csv", 2048), file(t, dir, "c.zip", 1024))
+	r.frame()
+	b, ok := r.tt.Find("b.csv")
+	if !ok {
+		t.Fatalf("%q", r.tt.Texts())
+	}
+	from := ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+	r.tt.Drag(from, ui.Point{X: from.X + 60, Y: from.Y + 80})
+	r.tt.Frame()
+	d := r.tt.DataDrag()
+	if d == nil {
+		t.Fatal("no drag started")
+	}
+	if fs, err := d.Data.Files(); err != nil || len(fs) != 1 || fs[0] != r.m.Items[1].Path {
+		t.Fatalf("dragged %v %v", fs, err)
+	}
+	if !r.m.Items[1].Selected || !r.m.draggingOut {
+		t.Fatalf("selected=%v draggingOut=%v", r.m.Items[1].Selected, r.m.draggingOut)
+	}
+	r.tt.FinishDataDrag(transfer.Result{Operation: transfer.Copy})
+	r.tt.Frame()
+	if r.m.draggingOut {
+		t.Fatal("the drag did not end: the shelf would refuse every drop")
+	}
+}
+
+func TestDraggingAChosenFileOut(t *testing.T) {
+	dir := t.TempDir()
+	r := newRig(t, file(t, dir, "a.pdf", 1024), file(t, dir, "b.csv", 2048))
+	r.m.Select(1, false)
+	r.frame()
+	b, _ := r.tt.Find("b.csv")
+	from := ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+	r.tt.Drag(from, ui.Point{X: from.X + 60, Y: from.Y + 80})
+	r.tt.Frame()
+	if r.tt.DataDrag() == nil {
+		t.Fatal("no drag of a chosen file")
 	}
 }

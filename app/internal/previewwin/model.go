@@ -10,15 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
+	"sync/atomic"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"klip/internal/look"
 	"klip/internal/model"
-	"klip/internal/panel"
 )
 
-// Model is the content of the window.
+// Model is the content of the window. The manager sets the fields on the
+// window's thread and calls Refresh.
 type Model struct {
 	Item model.Item
 	// Bitmap is the picture of an image item, Width and Height its size.
@@ -35,16 +37,37 @@ type Model struct {
 	// Left is called when the pointer, which was over the window, left it.
 	Left func()
 
-	over, wasOver bool
-	icon          *ui.Bitmap
-	// files is the list of the files, which builds only the rows in view (an
-	// item may hold thousands); filesOf the item it shows.
-	files   ui.ListState
-	filesOf string
+	over atomic.Bool
+	// shown moves with each Refresh, icon is the icon of the program the item
+	// came from, which arrives after the item.
+	shown *ui.Signal[int]
+	icon  *ui.Signal[*ui.Bitmap]
 }
 
+func (m *Model) version() *ui.Signal[int] {
+	if m.shown == nil {
+		m.shown = ui.NewSignal(0)
+	}
+	return m.shown
+}
+
+func (m *Model) iconSignal() *ui.Signal[*ui.Bitmap] {
+	if m.icon == nil {
+		m.icon = ui.NewSignal[*ui.Bitmap](nil)
+	}
+	return m.icon
+}
+
+// Refresh has the window show what the fields hold now. On the window's
+// thread.
+func (m *Model) Refresh() { m.version().Set(m.version().Peek() + 1) }
+
+// SetIcon shows the icon of the program the item came from (nil: none). On
+// the window's thread.
+func (m *Model) SetIcon(b *ui.Bitmap) { m.iconSignal().Set(b) }
+
 // Over says that the pointer is over the window.
-func (m *Model) Over() bool { return m.over }
+func (m *Model) Over() bool { return m.over.Load() }
 
 // Window sizes (MainWindow.PositionAndShowPreview).
 const (
@@ -232,79 +255,106 @@ func (m *Model) Text() string {
 	return t
 }
 
-// View is the window's content.
-func (m *Model) View(c *ui.Context) {
-	panel.ApplyTypography(c)
-	p := panel.PaletteFor(c.Theme().Dark)
-	c.Root().Background(panel.WindowBackdrop(p.Background))
-	it := m.Item
+// View is the window's content. It is made once; Refresh makes what is in
+// the card anew for what the fields hold then.
+func (m *Model) View() {
+	look.Apply(false)
+	ui.Current().Root().Style(s.Background(look.Backdrop(look.Colors.Background)))
+	ui.Column().Style(card).OnHover(m.hover).Children(func() {
+		ui.DynamicOn(m.version().Get, func(int) { m.body() })
+	})
+}
 
-	root := ui.Column(c).Fill().Padding(10).Background(p.PreviewBg).Border(1, p.Divider).Radius(12).Clip()
-	m.over = root.Hovered()
-	if m.wasOver && !m.over && m.Left != nil {
+var (
+	card = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10), s.Background(look.Colors.PreviewBg),
+		s.BorderWidth(1), s.BorderColor(look.Colors.Divider), s.Radius(12), s.Overflow(s.Clip))
+	fill     = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	content  = s.Of(s.Grow(1), s.MinHeight(0))
+	divider  = s.Of(s.Width(s.Fill), s.Height(1), s.Background(look.Colors.Divider), s.Margin(8, 0))
+	bodyText = s.Of(s.FontSize(13), s.TextColor(look.Colors.Text), s.Width(s.Fill))
+	small    = s.Of(s.FontSize(11), s.TextColor(look.Colors.Muted))
+	times    = s.Of(s.FontSize(11), s.TextColor(look.Colors.Muted2))
+	note     = s.Of(s.FontSize(12), s.TextColor(look.Colors.Text), s.Width(s.Fill))
+	action   = s.Of(s.Padding(4, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(look.Colors.Divider),
+		s.Background(look.Colors.Control), s.Hover(s.Background(look.Colors.Hover)), s.Pressed(s.Background(look.Colors.Pressed)))
+	actionText = s.Of(s.FontSize(look.FontCaption), s.TextColor(look.Colors.Text), s.SingleLine(true))
+	fileLine   = s.Of(s.Width(s.Fill), s.Height(fileRowH), s.Gap(6), s.Align(s.Center))
+	fileName   = s.Of(s.FontSize(12), s.TextColor(look.Colors.Text), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0))
+	fileDir    = s.Of(s.FontSize(11), s.TextColor(look.Colors.Muted), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
+)
+
+// hover follows the pointer over the window, and tells Left when it leaves.
+func (m *Model) hover(in bool) {
+	m.over.Store(in)
+	if !in && m.Left != nil {
 		m.Left()
 	}
-	m.wasOver = m.over
-	root.Children(func() {
-		files := Files(it)
-		if it.Kind != model.KindFileList || len(files) > 0 {
-			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
-				switch it.Kind {
-				case model.KindFileList:
-					m.fileList(c, p, files)
-				case model.KindImage:
-					if m.Bitmap != nil {
-						ui.Image(c, m.Bitmap).Fill().Fit(ui.Contain)
-					}
-				default:
-					ui.Scroll(c).Fill().Children(func() {
-						// Selectable: the user may click in, select part of the text
-						// and copy it (the context menu, or the copy shortcut).
-						ui.Text(c, m.Text()).FontSize(13).TextColor(p.Text).Wrap().FillWidth().Selectable()
+}
+
+// body is what the card shows for the item in the fields.
+func (m *Model) body() {
+	it := m.Item
+	files := Files(it)
+	if it.Kind != model.KindFileList || len(files) > 0 {
+		ui.Box().Style(content).Children(func() {
+			switch it.Kind {
+			case model.KindFileList:
+				m.fileList(files)
+			case model.KindImage:
+				if m.Bitmap != nil {
+					ui.Image(m.Bitmap).Fit(ui.Contain).Style(fill)
+				}
+			default:
+				ui.ScrollView().Style(fill).Children(func() {
+					// Selectable: the user may click in, select part of the text
+					// and copy it (the context menu, or the copy shortcut).
+					ui.Text(m.Text()).Style(bodyText).Selectable()
+				})
+			}
+		})
+		ui.Box().Style(divider)
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		if it.Kind == model.KindImage && m.openable() {
+			path := model.Str(it.ImageFilePath)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				for _, a := range []struct {
+					label string
+					run   func(string)
+				}{{"查看原图", m.Open}, {"定位文件", m.Reveal}, {"另存为", m.SaveAs}} {
+					ui.ButtonBase().Label(a.label).OnClick(func() {
+						if a.run != nil {
+							a.run(path)
+						}
+					}).Style(action).Children(func() {
+						ui.Text(a.label).Style(actionText)
 					})
 				}
 			})
-			ui.Box(c).FillWidth().Height(1).Background(p.Divider).Margin(8, 0)
 		}
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			if it.Kind == model.KindImage && m.openable() {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					for _, action := range []struct {
-						label string
-						run   func(string)
-					}{{"查看原图", m.Open}, {"定位文件", m.Reveal}, {"另存为", m.SaveAs}} {
-						b := ui.ButtonBase(c)
-						bg := p.Control
-						if b.Hovered() {
-							bg = p.Hover
-						}
-						b.Padding(4, 10).Radius(8).Border(1, p.Divider).Background(bg).Label(action.label).Children(func() {
-							ui.Text(c, action.label).FontSize(panel.FontCaption).TextColor(p.Text)
-						})
-						if b.Clicked() && action.run != nil {
-							action.run(model.Str(it.ImageFilePath))
-						}
-					}
-				})
+		if src := m.Source(); src != "" || model.Str(it.SourceAppPath) != "" {
+			if src == "" {
+				src = "(未知来源)"
 			}
-			if src := m.Source(); src != "" || model.Str(it.SourceAppPath) != "" {
-				if src == "" {
-					src = "(未知来源)"
-				}
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if m.icon != nil {
-						ui.Image(c, m.icon).Size(18, 18).Fit(ui.Cover)
-					}
-					ui.Text(c, src).FontSize(11).TextColor(p.Muted).Wrap().Selectable()
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				icon := m.iconSignal()
+				ui.Show(func() bool { return icon.Get() != nil }, func() {
+					ui.Image(func() ui.ImageSource {
+						if b := icon.Get(); b != nil {
+							return b
+						}
+						return nil
+					}).Fit(ui.Cover).Style(s.Width(18), s.Height(18))
 				})
-			}
-			ui.Text(c, m.MetaLine).FontSize(11).TextColor(p.Muted).Wrap().Selectable()
-			ui.Text(c, m.Times()).FontSize(11).TextColor(p.Muted2).Wrap().Selectable()
-			// A note may run to many lines: it scrolls past a few, so that the
-			// item stays in view.
-			ui.Scroll(c).FillWidth().MaxHeight(noteMaxH).Children(func() {
-				ui.Text(c, m.NoteLine()).FontSize(12).TextColor(p.Text).Wrap().FillWidth().Selectable()
+				ui.Text(src).Style(small).Selectable()
 			})
+		}
+		ui.Text(m.MetaLine).Style(small).Selectable()
+		ui.Text(m.Times()).Style(times).Selectable()
+		// A note may run to many lines: it scrolls past a few, so that the
+		// item stays in view.
+		ui.ScrollView().Label("备注").Style(s.Width(s.Fill), s.MaxHeight(noteMaxH)).Children(func() {
+			ui.Text(m.NoteLine()).Style(note).Selectable()
 		})
 	})
 }
@@ -321,21 +371,27 @@ func Files(it model.Item) []string {
 	return out
 }
 
-// fileList is the list of the files: the name, then the folder it is in. It
-// starts at the top for each item.
-func (m *Model) fileList(c *ui.Context, p panel.Palette, files []string) {
-	if m.filesOf != m.Item.ID {
-		m.filesOf = m.Item.ID
-		m.files.ScrollTo(0, ui.Start)
+// fileList is the list of the files: the name, then the folder it is in.
+// It is made anew for each item, so it starts at the top, and makes only the
+// rows in view (an item may hold thousands).
+func (m *Model) fileList(files []string) {
+	rows := make([]fileRow, len(files))
+	for i, f := range files {
+		rows[i] = fileRow{i, f}
 	}
-	m.files.Label = func(i int) string { return files[i] }
-	ui.List(c, &m.files, len(files), func(i int) {
-		f := files[i]
-		ui.Row(c).FillWidth().Height(fileRowH).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, filepath.Base(f)).FontSize(12).TextColor(p.Text).SingleLine().Ellipsis("…").MinWidth(0)
-			ui.Text(c, filepath.Dir(f)).FontSize(11).TextColor(p.Muted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+	ui.List(rows, func(r fileRow) int { return r.i }, func(r fileRow, _ ui.ListRow) {
+		ui.Row().Style(fileLine).Children(func() {
+			ui.Text(filepath.Base(r.path)).Style(fileName)
+			ui.Text(filepath.Dir(r.path)).Style(fileDir)
 		})
-	}).Fill()
+	}).RowHeight(fileRowH).RowLabel(func(r fileRow) string { return r.path }).Style(fill)
+}
+
+// fileRow is a line of the list of files: the same path may be listed twice,
+// so the place is the key.
+type fileRow struct {
+	i    int
+	path string
 }
 
 // openable says that the original of the picture is there to open: it was
@@ -344,5 +400,3 @@ func (m *Model) fileList(c *ui.Context, p panel.Palette, files []string) {
 func (m *Model) openable() bool {
 	return m.Bitmap != nil && strings.TrimSpace(model.Str(m.Item.ImageFilePath)) != ""
 }
-
-var _ = time.Now

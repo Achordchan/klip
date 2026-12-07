@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"klip/internal/panel"
+
+	"klip/internal/look"
 )
 
 // Addresses the window opens (AuthorInfoWindow).
@@ -31,8 +33,6 @@ type Model struct {
 	Open func(url string)
 	// Close closes the window.
 	Close func()
-	// Redraw asks for a frame from any goroutine.
-	Redraw func()
 
 	mu     sync.Mutex
 	avatar *ui.Bitmap
@@ -59,36 +59,33 @@ func (m *Model) open(url string) {
 	}
 }
 
-// palette is the set of colours of the window, which has its own (the
+// The window has its own names for the colours of the palette (the
 // AuthorWindowBackground family of AuthorInfoWindow.axaml).
-type palette struct {
-	Window, Panel, Border, Control, Hover, Pressed   ui.Color
-	Text, Muted, Dim, Accent, AccentSoft, Icon, Line ui.Color
-}
+var (
+	col        = look.Colors
+	accent     = col.Blue
+	accentSoft = col.Hover
+	iconColor  = col.Muted
+)
 
-func paletteFor(dark bool) palette {
-	p := panel.PaletteFor(dark)
-	return palette{Window: p.Background, Panel: p.Panel, Border: p.Border, Control: p.Control, Hover: p.Hover, Pressed: p.Pressed, Text: p.Text, Muted: p.Muted, Dim: p.Muted2, Accent: p.Blue, AccentSoft: p.Hover, Icon: p.Muted, Line: p.Divider}
-}
-
-// ---- icons: the paths of the .NET window, drawn in the colour of the theme
+// ---- icons: the paths of the .NET window, in the colour of the text
 
 var (
 	iconMu    sync.Mutex
 	iconCache = map[string]*ui.SVG{}
 )
 
-func hex(c ui.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
-
-func icon(name, path string, color ui.Color, width float64) *ui.SVG {
-	key := name + hex(color)
+// icon is a stroked path of the .NET window; ui.Icon paints it in the colour
+// of the text, so one SVG serves both themes.
+func icon(path string, width float64) *ui.SVG {
+	key := fmt.Sprint(path, width)
 	iconMu.Lock()
 	defer iconMu.Unlock()
 	if s, ok := iconCache[key]; ok {
 		return s
 	}
 	s := ui.MustParseSVG([]byte(fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">`+
-		`<path d="%s" fill="none" stroke="%s" stroke-width="%g" stroke-linecap="round" stroke-linejoin="round"/></svg>`, path, hex(color), width)))
+		`<path d="%s" fill="none" stroke="#000" stroke-width="%g" stroke-linecap="round" stroke-linejoin="round"/></svg>`, path, width)))
 	iconCache[key] = s
 	return s
 }
@@ -104,104 +101,116 @@ const (
 	pathClose  = "M 3 3 L 21 21 M 21 3 L 3 21"
 )
 
-// View is the window's content.
-func (m *Model) View(c *ui.Context) {
-	panel.ApplyTypography(c)
-	p := paletteFor(c.Theme().Dark)
-	c.Root().Background(panel.WindowBackdrop(p.Window))
+var (
+	frame = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(look.WindowPadding), s.Gap(12),
+		s.Background(col.Background), s.BorderWidth(1), s.BorderColor(col.Border), s.Radius(12), s.Overflow(s.Clip))
+	card = s.Of(s.Background(col.Panel), s.BorderWidth(1), s.BorderColor(col.Border), s.Radius(look.CardRadius))
+
+	titleBar = s.Of(s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(32), s.Gap(12), s.Align(s.Center))
+	title    = s.Of(s.FontSize(look.FontTitle), s.FontWeight(s.Semibold), s.TextColor(col.Text), s.Grow(1))
+	version  = s.Of(s.Height(28), s.MinWidth(70), s.Padding(0, 14), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(col.Control), s.BorderWidth(1), s.BorderColor(col.Border), s.Radius(10))
+	caption   = s.Of(s.FontSize(look.FontCaption), s.TextColor(col.Muted))
+	closeBtn  = s.Of(s.Width(28), s.Height(28), s.Radius(8), s.Hover(s.Background(col.Hover)))
+	closeIcon = s.Of(s.Width(14), s.Height(14), s.TextColor(col.Muted))
+
+	people   = s.Of(s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(148), s.Gap(14))
+	author   = s.Of(card, s.Width(136), s.Height(s.Fill), s.Padding(14), s.Gap(8), s.Align(s.Center), s.Justify(s.Center))
+	portrait = s.Of(s.Width(64), s.Height(64), s.Radius(12), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(col.Border),
+		s.Align(s.Center), s.Justify(s.Center),
+		ui.GradientFill(ui.LinearGradient{From: s.Hex("#383838"), To: s.Hex("#161616"), Angle: 135}))
+	initials = s.Of(s.FontSize(22), s.FontWeight(s.Semibold), s.TextColor(accent))
+	names    = s.Of(s.Gap(2), s.Align(s.Center))
+	body     = s.Of(s.FontSize(look.FontBody), s.TextColor(col.Text))
+	small    = s.Of(s.FontSize(12), s.TextColor(col.Muted))
+	contact  = s.Of(card, s.Grow(1), s.Height(s.Fill), s.Padding(14, 16), s.Gap(3))
+	heading  = s.Of(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(col.Muted))
+	line     = s.Of(s.Width(s.Fill), s.Height(1), s.Background(col.Divider))
+	entry    = s.Of(s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(30), s.Gap(12), s.Align(s.Center))
+	mailBtn  = s.Of(entry, s.Justify(s.Start), s.Radius(8), s.Hover(s.Background(accentSoft)))
+	icon20   = s.Of(s.Width(20), s.Height(20), s.TextColor(iconColor))
+	icon18   = s.Of(s.Width(18), s.Height(18), s.TextColor(iconColor))
+	icon16   = s.Of(s.Width(16), s.Height(16), s.TextColor(iconColor))
+
+	links   = s.Of(s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(40), s.Gap(10))
+	linkBtn = s.Of(s.Grow(1), s.Height(s.Fill), s.Padding(0, 9), s.Gap(6), s.Align(s.Center), s.Radius(look.CardRadius),
+		s.BorderWidth(1), s.BorderColor(col.Border), s.Background(col.Control),
+		s.Hover(s.Background(col.Hover)), s.Pressed(s.Background(col.Pressed)))
+)
+
+// View is the window's content. Nothing in it changes while the window is
+// open but the theme, which its colours follow.
+func (m *Model) View() {
+	look.Apply(false)
+	ui.Current().Root().Style(s.Background(look.Backdrop(col.Background)))
+	m.LoadAvatar()
 	m.mu.Lock()
 	avatar := m.avatar
 	m.mu.Unlock()
 
-	ui.Column(c).Fill().Padding(panel.WindowPadding).Gap(12).Background(p.Window).Border(1, p.Border).Radius(12).Clip().Children(func() {
-		// title bar
-		ui.Row(c).FillWidth().Height(32).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "关于 Klip").FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text).Grow(1)
-			ui.Row(c).Height(28).MinWidth(70).Padding(0, 14).Center().Background(p.Control).Border(1, p.Border).Radius(10).Children(func() {
-				ui.Text(c, m.Version).FontSize(panel.FontCaption).TextColor(p.Muted)
+	ui.Column().Style(frame).Children(func() {
+		ui.Row().Style(titleBar).Children(func() {
+			ui.Text("关于 Klip").Style(title)
+			ui.Row().Style(version).Children(func() {
+				ui.Text(m.Version).Style(caption)
 			})
-			cl := ui.ButtonBase(c)
-			bg := ui.Transparent
-			if cl.Hovered() {
-				bg = p.Hover
-			}
-			cl.Size(28, 28).Radius(8).Background(bg).Center().Label("关闭").Children(func() {
-				ui.Image(c, icon("close", pathClose, p.Muted, 2.2)).Size(14, 14)
+			ui.ButtonBase().Label("关闭").OnClick(func() {
+				if m.Close != nil {
+					m.Close()
+				}
+			}).Style(closeBtn).Children(func() {
+				ui.Icon(icon(pathClose, 2.2)).Style(closeIcon)
 			})
-			if cl.Clicked() && m.Close != nil {
-				m.Close()
-			}
 		})
 
 		// the author, and how to reach them
-		ui.Row(c).FillWidth().Height(148).Gap(14).Children(func() {
-			ui.Column(c).Width(136).FillHeight().Padding(14).Gap(8).Center().Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(func() {
-				ui.Row(c).Size(64, 64).Radius(12).Clip().Border(1, p.Border).Center().
-					Gradient(ui.Hex("#383838"), ui.Hex("#161616"), 135).Children(func() {
+		ui.Row().Style(people).Children(func() {
+			ui.Column().Style(author).Children(func() {
+				ui.Row().Style(portrait).Children(func() {
 					if avatar != nil {
-						ui.Image(c, avatar).Size(64, 64).Fit(ui.Cover)
+						ui.Image(avatar).Fit(ui.Cover).Style(s.Width(64), s.Height(64))
 					} else {
-						ui.Text(c, "A+").FontSize(22).FontWeight(600).TextColor(p.Accent)
+						ui.Text("A+").Style(initials)
 					}
 				})
-				ui.Column(c).Gap(2).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Achord Chan").FontSize(panel.FontBody).TextColor(p.Text)
-					ui.Text(c, "Klip 作者").FontSize(12).TextColor(p.Muted)
+				ui.Column().Style(names).Children(func() {
+					ui.Text("Achord Chan").Style(body)
+					ui.Text("Klip 作者").Style(small)
 				})
 			})
-			ui.Column(c).Grow(1).FillHeight().Padding(14, 16).Gap(3).Background(p.Panel).Border(1, p.Border).Radius(panel.CardRadius).Children(func() {
-				ui.Row(c).Height(20).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "联系信息").FontSize(12).FontWeight(600).TextColor(p.Muted)
+			ui.Column().Style(contact).Children(func() {
+				ui.Row().Style(s.Height(20), s.Align(s.Center)).Children(func() {
+					ui.Text("联系信息").Style(heading)
 				})
-				ui.Box(c).FillWidth().Height(1)
-				mail := ui.ButtonBase(c)
-				bg := ui.Transparent
-				if mail.Hovered() {
-					bg = p.AccentSoft
-				}
-				mail.FillWidth().Height(30).Gap(12).Justify(ui.Start).AlignItems(ui.Center).Radius(8).Background(bg).Label(Email).Children(func() {
-					ui.Image(c, icon("mail", pathMail, p.Icon, 1.8)).Size(20, 20)
-					ui.Text(c, Email).FontSize(panel.FontBody).TextColor(p.Text)
+				ui.Box().Style(s.Width(s.Fill), s.Height(1))
+				ui.ButtonBase().Label(Email).OnClick(func() { m.open("mailto:" + Email) }).Style(mailBtn).Children(func() {
+					ui.Icon(icon(pathMail, 1.8)).Style(icon20)
+					ui.Text(Email).Style(body)
 				})
-				if mail.Clicked() {
-					m.open("mailto:" + Email)
-				}
-				ui.Box(c).FillWidth().Height(1).Background(p.Line)
-				ui.Row(c).FillWidth().Height(30).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Image(c, icon("phone", pathPhone, p.Icon, 1.8)).Size(20, 20)
-					ui.Text(c, "131 6023 5855").FontSize(panel.FontBody).TextColor(p.Text)
+				ui.Box().Style(line)
+				ui.Row().Style(entry).Children(func() {
+					ui.Icon(icon(pathPhone, 1.8)).Style(icon20)
+					ui.Text("131 6023 5855").Style(body)
 				})
-				ui.Box(c).FillWidth().Height(1).Background(p.Line)
-				ui.Row(c).FillWidth().Height(22).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Image(c, icon("person", pathPerson, p.Icon, 1.8)).Size(18, 18)
-					ui.Text(c, "Independent Builder").FontSize(panel.FontCaption).TextColor(p.Muted)
+				ui.Box().Style(line)
+				ui.Row().Style(entry, s.Height(22)).Children(func() {
+					ui.Icon(icon(pathPerson, 1.8)).Style(icon18)
+					ui.Text("Independent Builder").Style(caption)
 				})
 			})
 		})
 
-		// links
-		ui.Row(c).FillWidth().Height(40).Gap(10).Children(func() {
-			for _, l := range []struct{ name, label, path, url string }{
-				{"globe", "项目主页", pathGlobe, ProjectURL},
-				{"shield", "隐私条款", pathShield, PrivacyURL},
-				{"code", "开源许可", pathCode, LicenseURL},
-				{"heart", "赞助作者", pathHeart, SponsorURL},
+		ui.Row().Style(links).Children(func() {
+			for _, l := range []struct{ label, path, url string }{
+				{"项目主页", pathGlobe, ProjectURL},
+				{"隐私条款", pathShield, PrivacyURL},
+				{"开源许可", pathCode, LicenseURL},
+				{"赞助作者", pathHeart, SponsorURL},
 			} {
-				b := ui.ButtonBase(c)
-				bg := p.Control
-				switch {
-				case b.Pressed():
-					bg = p.Pressed
-				case b.Hovered():
-					bg = p.Hover
-				}
-				b.Grow(1).FillHeight().Padding(0, 9).Gap(6).AlignItems(ui.Center).Radius(panel.CardRadius).Border(1, p.Border).Background(bg).Label(l.label).Children(func() {
-					ui.Image(c, icon(l.name, l.path, p.Icon, 1.8)).Size(16, 16)
-					ui.Text(c, l.label).FontSize(panel.FontBody).TextColor(p.Text).SingleLine()
+				ui.ButtonBase().Label(l.label).OnClick(func() { m.open(l.url) }).Style(linkBtn).Children(func() {
+					ui.Icon(icon(l.path, 1.8)).Style(icon16)
+					ui.Text(l.label).Style(body, s.SingleLine(true))
 				})
-				if b.Clicked() {
-					m.open(l.url)
-				}
 			}
 		})
 	})

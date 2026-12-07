@@ -46,7 +46,8 @@ type Host interface {
 	Resize(size int)
 }
 
-// Model is the state of one shelf (ShelfWindowViewModel).
+// Model is the state of one shelf (ShelfWindowViewModel). The fields are the
+// window's: they change on its thread, each change followed by changed.
 type Model struct {
 	Host Host
 	// IconOf returns the icon of the system for a file, nil when there is
@@ -63,10 +64,29 @@ type Model struct {
 	draggingOut bool
 	// Post runs a function on the UI thread (and draws a frame); nil means the
 	// file information is read at once, as the tests do.
-	Post     func(func())
-	dragOver bool
-	list     ui.ListState
+	Post func(func())
+	// rev moves with each change of the fields, which the view follows;
+	// dragOver says that files are dragged over the shelf.
+	rev      *ui.Signal[int]
+	dragOver *ui.Signal[bool]
 }
+
+func (m *Model) revision() *ui.Signal[int] {
+	if m.rev == nil {
+		m.rev = ui.NewSignal(0)
+	}
+	return m.rev
+}
+
+func (m *Model) draggedOver() *ui.Signal[bool] {
+	if m.dragOver == nil {
+		m.dragOver = ui.NewSignal(false)
+	}
+	return m.dragOver
+}
+
+// changed has the window show the fields as they are now.
+func (m *Model) changed() { m.revision().Set(m.revision().Peek() + 1) }
 
 // New returns an empty shelf.
 func New(h Host) *Model { return &Model{Host: h, Grid: true} }
@@ -109,6 +129,7 @@ func (m *Model) AddFiles(paths []string) {
 							m.Items[i].Size, m.Items[i].Width, m.Items[i].Height, m.Items[i].Icon = meta.Size, meta.Width, meta.Height, meta.Icon
 						}
 					}
+					m.changed()
 				})
 			}(p)
 		}
@@ -123,6 +144,7 @@ func (m *Model) AddFiles(paths []string) {
 		m.Grid = false
 		m.setExpanded(true)
 	}
+	m.changed()
 }
 
 // metaSlots bounds the file-system lookups running for dropped files.
@@ -141,6 +163,7 @@ func (m *Model) fill(it *Item) {
 
 func (m *Model) setExpanded(on bool) {
 	m.Expanded = on
+	m.changed()
 	if m.Host != nil {
 		if on {
 			m.Host.Resize(ExpandedSize)
@@ -173,6 +196,7 @@ func (m *Model) ToggleView() {
 		return
 	}
 	m.Grid = !m.Grid
+	m.changed()
 }
 
 // Title is TitleText: what to put there, a file's name, or how many.
@@ -245,11 +269,13 @@ func (m *Model) Select(i int, add bool) {
 			m.Items[j].Selected = false
 		}
 	}
+	m.changed()
 }
 
 // Close is the × button: the shelf is emptied and closed.
 func (m *Model) Close() {
 	m.Items, m.Pinned = nil, false
+	m.changed()
 	if m.Host != nil {
 		m.Host.Close()
 	}

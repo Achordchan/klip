@@ -149,18 +149,18 @@ func TestViewAndLeft(t *testing.T) {
 	m.MetaLine = m.Meta() // as the manager does, off the UI thread
 	left := 0
 	m.Left = func() { left++ }
-	tt := ui.NewTester(m.View, 360, 320)
+	tt := newTester(t, m, 360, 320)
 	for _, s := range []string{"hello preview", "复制次数：3", "备注：（无备注）"} {
 		if !tt.HasText(s) {
 			t.Fatalf("missing %q in %q", s, tt.Texts())
 		}
 	}
-	tt.Move(100, 100)
+	tt.MoveTo(ui.Point{X: 100, Y: 100})
 	tt.Frame()
 	if !m.Over() {
 		t.Fatal("not over")
 	}
-	tt.Move(-5, -5)
+	tt.MoveTo(ui.Point{X: -5, Y: -5})
 	tt.Frame()
 	if m.Over() || left != 1 {
 		t.Fatalf("over=%v left=%d", m.Over(), left)
@@ -193,7 +193,7 @@ func TestImageButtonOpens(t *testing.T) {
 	m.Reveal = func(path string) { revealed = path }
 	var saved string
 	m.SaveAs = func(path string) { saved = path }
-	tt := ui.NewTester(m.View, 324, 260)
+	tt := newTester(t, m, 324, 260)
 	if !tt.HasText("复制次数：3 · 40×20 · 1 KB") {
 		t.Fatalf("texts: %q", tt.Texts())
 	}
@@ -246,7 +246,7 @@ func TestFilesAreListed(t *testing.T) {
 	if w != FileWidth || h != FileHeight+3*fileRowH+fileGap {
 		t.Fatalf("size %dx%d", w, h)
 	}
-	tt := ui.NewTester(m.View, w, h)
+	tt := newTester(t, m, w, h)
 	for _, s := range []string{"a report.pdf", "b.xlsx", "c.zip", "/docs", "复制次数：3"} {
 		if !tt.HasText(s) {
 			t.Fatalf("missing %q in %q", s, tt.Texts())
@@ -271,7 +271,7 @@ func TestLongNoteScrolls(t *testing.T) {
 	m.Item.Text = model.Ptr("hello preview")
 	m.Item.Note = model.Ptr(strings.Repeat("a line of the note\n", 40) + "the end")
 	m.MetaLine = m.Meta()
-	tt := ui.NewTester(m.View, TextWidth, TextHeight)
+	tt := newTester(t, m, TextWidth, TextHeight)
 	b, ok := tt.Find("hello preview")
 	if !ok || b.H <= 0 || b.Y < 0 || b.Y+b.H > TextHeight {
 		t.Fatalf("the text is out of view: %+v %v", b, ok)
@@ -279,7 +279,8 @@ func TestLongNoteScrolls(t *testing.T) {
 	if !tt.HasText("复制次数：3") {
 		t.Fatalf("texts: %q", tt.Texts())
 	}
-	note, ok := tt.Find(m.NoteLine())
+	// The area the note scrolls in (Find gives its text whole, as laid out).
+	note, ok := tt.Find("备注")
 	if !ok || note.H > noteMaxH+1 || note.Y+note.H > TextHeight {
 		t.Fatalf("the note takes %+v", note)
 	}
@@ -293,7 +294,7 @@ func TestManyFilesBuildOnlyTheRowsInView(t *testing.T) {
 	}
 	m.MetaLine = m.Meta()
 	w, h := Size(m.Item, 0, 0)
-	tt := ui.NewTester(m.View, w, h)
+	tt := newTester(t, m, w, h)
 	if !tt.HasText("file0000.txt") {
 		t.Fatalf("texts: %q", tt.Texts())
 	}
@@ -336,7 +337,7 @@ func TestFailedPictureIsNotReadAgain(t *testing.T) {
 	var mu sync.Mutex
 	reads := map[string]int{}
 	mg := &Manager{
-		decode: func(path string, _ int) (*ui.Bitmap, int, int) {
+		Decode: func(path string, _ int) (*ui.Bitmap, int, int) {
 			mu.Lock()
 			reads[path]++
 			mu.Unlock()
@@ -382,7 +383,7 @@ func TestTextOfThePreviewCanBeSelectedAndCopied(t *testing.T) {
 	text := "第一行内容\nsecond line"
 	m := &Model{Item: model.Item{ID: "t", Kind: model.KindText, Text: &text}}
 	m.MetaLine = m.Meta()
-	tt := ui.NewTester(m.View, 324, 260)
+	tt := newTester(t, m, 324, 260)
 	tt.Frame()
 	if err := tt.RightClick(text); err != nil {
 		t.Fatal(err)
@@ -417,5 +418,51 @@ func TestTextOfThePreviewCanBeSelectedAndCopied(t *testing.T) {
 	tt.Frame()
 	if got := tt.Clipboard(); !strings.Contains(got, "第一行内容") || !strings.Contains(got, "second line") {
 		t.Fatalf("copied %q", got)
+	}
+}
+
+// newTester shows m's view, and checks at the end that it reads and writes
+// its signals as 1.0 wants.
+func newTester(t *testing.T, m *Model, w, h int) *ui.Tester {
+	t.Helper()
+	tt := ui.NewTester(m.View, float32(w), float32(h))
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if u := tt.StaticEffects(); len(u) > 0 {
+			t.Errorf("static effects: %v", u)
+		}
+		if u := tt.OwnedWrites(); len(u) > 0 {
+			t.Errorf("owned writes: %v", u)
+		}
+	})
+	return tt
+}
+
+// The window is made once and shows item after item: Refresh puts up the
+// one in the fields, and the program's icon may come after it.
+func TestRefreshShowsTheNextItem(t *testing.T) {
+	m := &Model{Item: item(model.KindText)}
+	m.Item.Text = model.Ptr("the first")
+	m.MetaLine = m.Meta()
+	tt := newTester(t, m, TextWidth, TextHeight)
+	if !tt.HasText("the first") {
+		t.Fatalf("texts: %q", tt.Texts())
+	}
+
+	m.Item = item(model.KindFileList)
+	m.Item.FilePaths = []string{"/docs/next.pdf"}
+	m.Item.SourceAppName = model.Ptr("Finder")
+	m.MetaLine = m.Meta()
+	m.Refresh()
+	tt.Frame()
+	if tt.HasText("the first") || !tt.HasText("next.pdf") || !tt.HasText("Finder") {
+		t.Fatalf("after Refresh: %q", tt.Texts())
+	}
+	m.SetIcon(ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 4, 4))))
+	tt.Frame()
+	if !tt.HasText("next.pdf") || !tt.HasText("Finder") {
+		t.Fatalf("after the icon: %q", tt.Texts())
 	}
 }

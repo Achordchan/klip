@@ -175,8 +175,8 @@ func (p *program) ready() {
 			// thread. Not waited for: the sync must not hang on a thread that
 			// may be waiting for it.
 			go mygo.RunOnMain(func() {
-				if p.model != nil {
-					p.model.ShowToast(msg)
+				if p.win != nil {
+					p.win.Update(func() { p.model.ShowToast(msg) })
 				}
 			})
 		},
@@ -195,12 +195,11 @@ func (p *program) ready() {
 		p.redraw() // a window shows the settings (the login among them)
 	})
 	p.model = panel.New(p.app.History, host{p})
-	p.model.Redraw = p.redraw
 	// Once the program has settled: drop the thumbnails of pictures that went
 	// while it was not running, and make the ones the list has not got yet.
 	time.AfterFunc(5*time.Second, p.model.TidyThumbnails)
 	p.about = &aboutwin.Manager{Version: host{p}.Version(), Quitting: p.quitting.Load}
-	p.preview = &previewwin.Manager{IconOf: appIcon, Left: p.model.PreviewLeft, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
+	p.preview = &previewwin.Manager{Decode: panel.ScaledBitmap, IconOf: appIcon, Left: func() { p.win.Update(p.model.PreviewLeft) }, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
 
 	// The window of the .NET client: 360x620, a bare rounded box.
 	p.win = mygo.NewWindow(mygo.WindowOptions{
@@ -330,11 +329,13 @@ func (p *program) redraw() {
 	}
 	go mygo.RunOnMain(func() {
 		p.redrawPending.Store(false)
+		// The windows read the history, the sync, the settings and the update
+		// when told: a hidden one is told as it is shown again.
 		if p.win != nil && p.win.IsVisible() {
-			p.win.Update(func() {})
+			p.win.Update(p.model.Refresh)
 		}
 		if p.prefsWin != nil && p.prefsWin.IsVisible() {
-			p.prefsWin.Update(func() {})
+			p.prefsWin.Update(p.prefs.Refresh)
 		}
 		if p.updWins != nil {
 			p.updWins.Sync()
@@ -450,7 +451,6 @@ func (p *program) showPrefs() {
 	if p.prefsWin == nil {
 		p.prefs = prefswin.New(p.app.Prefs, p.app.Account, prefsHost{p})
 		p.prefs.Post = func(f func()) { p.prefsWin.Update(f) }
-		p.prefs.Redraw = p.redraw
 		p.prefs.SyncStatus = p.app.SyncStatus
 		p.prefs.SubscriptionChanged = p.app.SubscriptionChanged
 		p.prefs.BeginSubscriptionCheck = p.app.BeginSubscriptionCheck
@@ -480,14 +480,19 @@ func (p *program) showPrefs() {
 				return
 			}
 			e.PreventDefault()
-			p.prefs.RequestClose()
+			p.prefsWin.Update(p.prefs.RequestClose)
 		})
 	}
-	if !p.prefsWin.IsVisible() {
-		p.prefs.Open()
-	}
-	p.prefsWin.Show()
-	p.prefsWin.Focus()
+	// The model is brought up to date before the window shows, not after: no
+	// frame of what it showed last time.
+	reopen := !p.prefsWin.IsVisible()
+	p.prefsWin.Update(func() {
+		if reopen {
+			p.prefs.Open()
+		}
+		p.prefsWin.Show()
+		p.prefsWin.Focus()
+	})
 }
 
 // show opens the window near the cursor (the shortcut), a little below and
@@ -523,9 +528,12 @@ func (p *program) showCentered() {
 
 func (p *program) open(x, y int) {
 	p.win.SetPosition(x, y)
-	p.model.Opened()
-	p.win.Show()
-	p.win.Focus()
+	// Opened first, then shown: the first frame is of the rows as they are.
+	p.win.Update(func() {
+		p.model.Opened()
+		p.win.Show()
+		p.win.Focus()
+	})
 }
 
 // registerShortcut takes the shortcut the user chose, or the defaults of the
@@ -734,11 +742,18 @@ func (p *program) beforeQuit(e *mygo.QuitEvent) {
 		return
 	}
 	if !p.quitConfirmed.Load() && p.prefs != nil && p.prefsWin != nil && p.prefsWin.IsVisible() {
-		if p.prefs.RequestQuit(func() {
-			p.quitConfirmed.Store(true)
-			mygo.App.Quit()
-		}) {
+		if p.prefs.Dirty() {
+			// Unsaved edits: the quit waits for the dialog of the window.
 			e.PreventDefault()
+			quit := func() {
+				p.quitConfirmed.Store(true)
+				mygo.App.Quit()
+			}
+			p.prefsWin.Update(func() {
+				if !p.prefs.RequestQuit(quit) {
+					quit()
+				}
+			})
 			p.prefsWin.Show()
 			p.prefsWin.Focus()
 			return

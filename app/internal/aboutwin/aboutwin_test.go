@@ -46,6 +46,20 @@ func TestLinksOpen(t *testing.T) {
 	if closed != 1 {
 		t.Fatal("close button")
 	}
+	checkClean(t, tt)
+}
+
+func checkClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if u := tt.StaticEffects(); len(u) > 0 {
+		t.Errorf("static effects: %v", u)
+	}
+	if u := tt.OwnedWrites(); len(u) > 0 {
+		t.Errorf("owned writes: %v", u)
+	}
 }
 
 func TestShot(t *testing.T) {

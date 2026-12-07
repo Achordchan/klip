@@ -88,51 +88,85 @@ type dialog struct {
 	kind   string // note, confirm
 	title  string
 	hint   string
-	text   string
+	text   *ui.Signal[string] // the note
 	ok     string
 	danger bool
 	item   model.Item
 	onOK   func()
-	focus  bool
+}
+
+// rowItem is what a row of the list shows of an item: a row is made anew
+// only when this changes (an item is pinned, say), not as other items come
+// and go.
+type rowItem struct {
+	ID     string
+	Pinned bool
+	Image  bool
+	Text   string // RowText
+	Tag    string
+	Path   string // the picture of an image
+}
+
+func rowOf(it model.Item) rowItem {
+	r := rowItem{ID: it.ID, Pinned: it.Pinned, Text: RowText(it), Tag: Tag(it)}
+	if it.Kind == model.KindImage {
+		r.Image, r.Path = true, model.Str(it.ImageFilePath)
+	}
+	return r
 }
 
 // Model is the state of the panel. History is the list it shows and edits.
+//
+// Its fields are the state; the view follows them through changed, which
+// the handlers call after they change them, and Refresh for the program.
 type Model struct {
 	History *history.Service
 	Host    Host
-	// Redraw asks for a new frame from any goroutine (Window.Update).
-	Redraw func()
-	// Now is time.Now unless a test sets it.
+	// Now is the clock of the hover preview: the window's unless a test sets
+	// it.
 	Now func() time.Time
 
-	query  string
+	q      *ui.Signal[string] // the query, as the search box has it
 	all    []model.Item
 	fav    []model.Item
 	sec    section
 	chosen int
-	list   ui.ListState
-	input  ui.Handle
 	dirty  atomic.Bool
 	last   string // query the rows were built for
 	// rowsMark is the thumbs.Mark taken before the rows were read from the
 	// history: a thumbnail asked for by a row is not kept if its picture
 	// was deleted since.
 	rowsMark uint64
+	// rowsStale: the rows on show changed since the list last took them.
+	rowsStale bool
+	shown     []rowItem // the list's rows
 
-	dlg      *dialog
-	noteHand ui.Handle
+	rev     *ui.Signal[int] // the fields changed
+	rowsRev *ui.Signal[int] // the rows on show changed
+	bgRev   *ui.Signal[int] // a thumbnail or what is known of a picture came
+	// a change of the history, or a picture, waits to be shown
+	changePending, bgPending atomic.Bool
+	ctx                      atomic.Pointer[ui.Context]
+	list                     *ui.ListElement[rowItem, string]
+	input                    ui.Element
 
-	toast      string
-	toastUntil time.Time
+	dlg *dialog
+
+	toast       string
+	toastCancel func()
+	toastUntil  time.Time // when the toast goes, should its timer not run
 
 	// hover preview
 	hoverID    string
 	closed     bool // the window is hidden (Closed), until Opened
 	hoverSince time.Time
 	hoverLeft  time.Time
+	// the row the pointer is on, and its element
+	hoverAt string
+	hoverEl ui.Element
 
-	flashID    string
-	flashUntil time.Time
+	flashID     string
+	flashCancel func()
 
 	thumbs thumbCache
 	infos  infoCache
@@ -140,62 +174,182 @@ type Model struct {
 
 // New returns a Model and hooks it to the history.
 func New(h *history.Service, host Host) *Model {
-	m := &Model{History: h, Host: host, Now: time.Now}
+	m := &Model{History: h, Host: host, q: ui.NewSignal(""), rev: ui.NewSignal(0), rowsRev: ui.NewSignal(0), bgRev: ui.NewSignal(0)}
 	m.dirty.Store(true)
+	m.rowsStale = true
 	h.OnChanged(func() {
 		m.dirty.Store(true)
-		m.redraw()
+		m.post(&m.changePending, m.changed)
 	})
 	return m
 }
 
-func (m *Model) redraw() {
-	if m.Redraw != nil {
-		m.Redraw()
+// post runs f on the window's thread soon, once for any number of calls
+// meanwhile (pending says that it waits). Any goroutine; nothing before the
+// view is made, which takes the state as it is then.
+func (m *Model) post(pending *atomic.Bool, f func()) {
+	c := m.ctx.Load()
+	if c == nil || !pending.CompareAndSwap(false, true) {
+		return
+	}
+	c.Post(func() {
+		pending.Store(false)
+		f()
+	})
+}
+
+// pictureCame is for the thumbnails and what is known of the pictures, made
+// in the background: the rows showing them look again.
+func (m *Model) pictureCame() {
+	m.post(&m.bgPending, func() { m.bgRev.Set(m.bgRev.Peek() + 1) })
+}
+
+// now is the time of the hover preview.
+func (m *Model) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	if c := m.ctx.Load(); c != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+// after runs fn d from now, on the window's thread, unless cancelled; not
+// before the view is made, when it does nothing and returns nil.
+func (m *Model) after(d time.Duration, fn func()) (cancel func()) {
+	c := m.ctx.Load()
+	if c == nil {
+		return nil
+	}
+	return c.After(d, fn)
+}
+
+// watch makes the binding calling it follow the fields.
+func (m *Model) watch() { m.rev.Get() }
+
+// changed has the window show the fields as they are now. On the window's
+// thread.
+func (m *Model) changed() {
+	m.refresh()
+	if m.rowsStale {
+		m.rowsRev.Set(m.rowsRev.Peek() + 1)
+	}
+	m.rev.Set(m.rev.Peek() + 1)
+	m.hoverTick()
+}
+
+// Refresh is changed for the program: the history, the sync or the update
+// it shows may have changed. On the window's thread (Window.Update).
+func (m *Model) Refresh() { m.changed() }
+
+// do is a handler of the view: f on the rows as they are, then changed.
+func (m *Model) do(f func()) func() {
+	return func() {
+		m.refresh()
+		f()
+		m.changed()
 	}
 }
 
-// after asks for a frame d from now, for what the frame has to do then.
-func (m *Model) after(d time.Duration) {
-	time.AfterFunc(d, m.redraw)
+// rowsNow is the list's rows, made again when they changed.
+func (m *Model) rowsNow() []rowItem {
+	m.refresh()
+	if m.rowsStale || m.shown == nil {
+		rows := m.rows()
+		m.shown = make([]rowItem, len(rows))
+		for i, it := range rows {
+			m.shown[i] = rowOf(it)
+		}
+		m.rowsStale = false
+	}
+	return m.shown
+}
+
+// itemByID is the item of a row on show.
+func (m *Model) itemByID(id string) (model.Item, bool) {
+	for _, it := range m.rows() {
+		if it.ID == id {
+			return it, true
+		}
+	}
+	return model.Item{}, false
+}
+
+// scrollTo has the list show the row i.
+func (m *Model) scrollTo(i int) {
+	if m.list != nil && m.list.Valid() && i >= 0 && i < len(m.rows()) {
+		m.list.ScrollTo(i, 0)
+	}
+}
+
+// focusSearch gives the search box the focus.
+func (m *Model) focusSearch() {
+	if m.input.Valid() {
+		m.input.Focus()
+	}
 }
 
 // PreviewLeft is for the preview window: the pointer went from it to
-// nowhere, so it can close without waiting.
+// nowhere, so it can close without waiting. On the window's thread.
 func (m *Model) PreviewLeft() {
 	if m.hoverID == "" {
-		m.hoverLeft = m.Now().Add(-previewAnchorGrace)
-		m.redraw()
+		m.hoverLeft = m.now().Add(-previewAnchorGrace)
+		m.hoverTick()
 	}
 }
 
 // Closed is for each time the window is hidden: the row the pointer was on is
-// forgotten, and no preview opens until the window is shown again (the frame
-// that hid it, as Escape does, goes on with the pointer where it was). Call it
+// forgotten, and no preview opens until the window is shown again. Call it
 // on the UI thread.
 func (m *Model) Closed() {
 	m.closed = true
+	m.hoverAt = ""
 	m.dropHover()
 }
 
-// ShowToast shows a short message at the bottom of the window.
+// ShowToast shows a short message at the bottom of the window. On the
+// window's thread.
 func (m *Model) ShowToast(msg string) {
-	m.toast = msg
-	m.toastUntil = m.Now().Add(toastFor)
-	m.after(toastFor + 20*time.Millisecond)
-	m.redraw()
+	m.toast, m.toastUntil = msg, m.now().Add(toastFor)
+	if m.toastCancel != nil {
+		m.toastCancel()
+	}
+	m.toastCancel = nil
+	m.armToast()
+	m.changed()
+}
+
+// armToast has the toast go at toastUntil. A toast put up before the view
+// was made has no timer yet: the view arms it as it is made.
+func (m *Model) armToast() {
+	if m.toast == "" || m.toastCancel != nil {
+		return
+	}
+	left := m.toastUntil.Sub(m.now())
+	if left <= 0 {
+		m.toast = ""
+		return
+	}
+	m.toastCancel = m.after(left, func() {
+		m.toast, m.toastCancel = "", nil
+		m.changed()
+	})
 }
 
 // Reset is for each time the panel is shown: no query, the list of all the
 // items, the first row chosen, the search box focused. Call it on the UI
 // thread.
 func (m *Model) Reset() {
-	m.query, m.dlg, m.sec, m.closed = "", nil, sectionAll, false
+	m.q.Set("")
+	m.dlg, m.sec, m.closed = nil, sectionAll, false
 	m.dirty.Store(true)
 	m.all, m.fav, m.chosen = nil, nil, 0
+	m.rowsStale = true
 	m.dropHover()
-	m.list.ScrollIntoView(0) // and the list shows it, whatever it was scrolled to
-	m.input.Focus()
+	m.changed()
+	m.scrollTo(0) // and the list shows it, whatever it was scrolled to
+	m.focusSearch()
 }
 
 // Opened is for each time the window is shown again (PrepareForOpen): the
@@ -204,32 +358,37 @@ func (m *Model) Reset() {
 // thread.
 func (m *Model) Opened() {
 	m.dlg, m.closed = nil, false
+	// A toast put up before the view was made has no timer: it goes here.
+	if m.toast != "" && !m.now().Before(m.toastUntil) {
+		m.toast = ""
+	}
 	// The rows may be those of before the window was hidden; an item copied
 	// since is the first one now, and the one chosen must be that.
 	m.refresh()
 	m.chosen = 0
-	if len(m.rows()) > 0 {
-		m.list.ScrollIntoView(0)
-	}
 	m.dropHover()
-	m.input.Focus()
+	m.changed()
+	m.scrollTo(0)
+	m.focusSearch()
 }
 
 // refresh rebuilds the rows when the history or the query changed, and keeps
 // the chosen item chosen.
 func (m *Model) refresh() {
-	if !m.dirty.Swap(false) && m.last == m.query {
+	query := m.q.Peek()
+	if !m.dirty.Swap(false) && m.last == query {
 		return
 	}
 	var keep string
-	if cur := m.rows(); m.chosen >= 0 && m.chosen < len(cur) && m.last == m.query {
+	if cur := m.rows(); m.chosen >= 0 && m.chosen < len(cur) && m.last == query {
 		keep = cur[m.chosen].ID
 	}
 	m.rowsMark = thumbs.Mark()
-	m.all = Filter(m.History.Items(), m.query)
+	m.all = Filter(m.History.Items(), query)
 	m.fav = Pinned(m.all)
-	m.last = m.query
+	m.last = query
 	m.chosen = 0
+	m.rowsStale = true
 	if keep != "" {
 		for i, it := range m.rows() {
 			if it.ID == keep {
@@ -249,9 +408,7 @@ func (m *Model) rows() []model.Item {
 
 func (m *Model) choose(i int) {
 	m.chosen = max(0, min(i, len(m.rows())-1))
-	if len(m.rows()) > 0 {
-		m.list.ScrollIntoView(m.chosen)
-	}
+	m.scrollTo(m.chosen)
 }
 
 // current is the chosen item.
@@ -266,9 +423,10 @@ func (m *Model) current() (model.Item, bool) {
 func (m *Model) enter(s section) {
 	m.sec = s
 	m.chosen = 0
-	m.list.ScrollIntoView(0) // the first row is chosen: it is the one Enter applies, so it shows
+	m.rowsStale = true
+	m.changed()
+	m.scrollTo(0) // the first row is chosen: it is the one Enter applies, so it shows
 	m.dropHover()
-	m.redraw()
 }
 
 // ---- actions
@@ -307,8 +465,14 @@ func (m *Model) run(a action) {
 			before := a.item.ID
 			m.Host.Reorder(a.from, &before)
 		}
-		m.flashID, m.flashUntil = flash, m.Now().Add(dropFlash)
-		m.after(dropFlash + 20*time.Millisecond)
+		m.flashID = flash
+		if m.flashCancel != nil {
+			m.flashCancel()
+		}
+		m.flashCancel = m.after(dropFlash, func() {
+			m.flashID, m.flashCancel = "", nil
+			m.changed()
+		})
 	}
 }
 
@@ -317,7 +481,7 @@ func (m *Model) cloud() bool { return m.Host.Sync().Cloud }
 func (m *Model) openNote(it model.Item) {
 	m.dropHover()
 	m.dlg = &dialog{kind: "note", title: "添加备注", hint: "请输入备注（可用于搜索）：",
-		text: model.Str(it.Note), ok: "保存", item: it, focus: true}
+		text: ui.NewSignal(model.Str(it.Note)), ok: "保存", item: it}
 }
 
 func (m *Model) askDelete(it model.Item) {
@@ -343,7 +507,7 @@ func (m *Model) askClear() {
 
 // ---- hover preview
 
-// dropHover closes the preview and forgets the row the pointer was on.
+// dropHover closes the preview and forgets the row the preview was for.
 func (m *Model) dropHover() {
 	m.hoverID, m.hoverLeft = "", time.Time{}
 	if m.Host != nil {
@@ -351,12 +515,27 @@ func (m *Model) dropHover() {
 	}
 }
 
-// hovering is told, once a frame after the rows are built, which row the
-// pointer is on (nil for none) and where that row is. The preview opens
-// after the delay, and closes after the grace unless the pointer went over
-// to it.
+// hoverTick tells hovering the row the pointer is on now.
+func (m *Model) hoverTick() {
+	if m.Host == nil {
+		return
+	}
+	var it *model.Item
+	var rect ui.Rect
+	if m.hoverAt != "" && m.hoverEl.Valid() {
+		if cur, ok := m.itemByID(m.hoverAt); ok {
+			it, rect = &cur, m.hoverEl.Bounds()
+		}
+	}
+	m.hovering(it, rect)
+}
+
+// hovering is told which row the pointer is on (nil for none) and where that
+// row is, as it moves, as the window changes, and when the times below are
+// up. The preview opens after the delay, and closes after the grace unless
+// the pointer went over to it.
 func (m *Model) hovering(it *model.Item, rect ui.Rect) {
-	now := m.Now()
+	now := m.now()
 	if m.dlg != nil || m.closed {
 		it = nil
 	}
@@ -366,7 +545,7 @@ func (m *Model) hovering(it *model.Item, rect ui.Rect) {
 		switch {
 		case m.hoverID != it.ID:
 			m.hoverID, m.hoverSince = it.ID, now
-			m.after(previewShowDelay + 10*time.Millisecond)
+			m.after(previewShowDelay+10*time.Millisecond, m.hoverTick)
 		case shown != it.ID && now.Sub(m.hoverSince) >= previewShowDelay:
 			m.Host.ShowPreview(*it, rect)
 		}
@@ -374,7 +553,7 @@ func (m *Model) hovering(it *model.Item, rect ui.Rect) {
 	}
 	if m.hoverID != "" {
 		m.hoverID, m.hoverLeft = "", now
-		m.after(previewAnchorGrace + 10*time.Millisecond)
+		m.after(previewAnchorGrace+10*time.Millisecond, m.hoverTick)
 	}
 	if shown != "" && !m.hoverLeft.IsZero() && !over && now.Sub(m.hoverLeft) >= previewAnchorGrace {
 		m.Host.HidePreview()
@@ -424,8 +603,8 @@ const (
 
 var thumbSlowWorkers = min(3, max(1, runtime.NumCPU()/2))
 
-// get returns the thumbnail, or nil while it is being made (the window is
-// redrawn when it is ready) or when the picture cannot be read. mark is the
+// get returns the thumbnail, or nil while it is being made (redraw is
+// called when it is ready) or when the picture cannot be read. mark is the
 // thumbs.Mark taken before path was read from the history.
 func (t *thumbCache) get(path string, mark uint64, redraw func()) *ui.Bitmap {
 	t.mu.Lock()

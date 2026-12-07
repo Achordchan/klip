@@ -1,8 +1,9 @@
 package prefswin
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"klip/internal/panel"
+	"klip/internal/look"
 )
 
 func (m *Model) Dirty() bool { return m.v != m.observed }
@@ -10,12 +11,14 @@ func (m *Model) Save() bool {
 	m.stopRecording()
 	if err := m.Prefs.Save(m.observed, m.v); err != nil {
 		m.toast("保存失败：" + err.Error())
+		m.changed()
 		return false
 	}
 	m.v = m.Prefs.CurrentView()
 	m.observed = m.v
 	m.syncThemePreview()
 	m.toast("设置已保存")
+	m.changed()
 	return true
 }
 func (m *Model) RequestClose() {
@@ -25,9 +28,7 @@ func (m *Model) RequestClose() {
 		return
 	}
 	m.confirmClose = true
-	if m.Redraw != nil {
-		m.Redraw()
-	}
+	m.changed()
 }
 
 // RequestQuit is the program about to quit. Without unsaved edits it returns
@@ -41,9 +42,7 @@ func (m *Model) RequestQuit(quit func()) bool {
 	}
 	m.confirmClose = true
 	m.quitAfter = quit
-	if m.Redraw != nil {
-		m.Redraw()
-	}
+	m.changed()
 	return true
 }
 
@@ -64,42 +63,46 @@ func (m *Model) stay() {
 	m.quitAfter = nil
 }
 
-func (m *Model) unsavedDialog(c *ui.Context, p Palette) {
-	if !m.confirmClose {
-		return
-	}
-	question, saveLabel := "是否保存修改后关闭？", "保存并关闭"
-	if m.quitAfter != nil {
-		question, saveLabel = "是否保存修改后退出 Klip？", "保存并退出"
-	}
-	ui.Overlay(c, func() {
-		back := ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Background(ui.Hex("#00000066")).Center().Modal()
-		if back.OverlayShortcut(0, ui.KeyEscape) {
-			m.stay()
-		}
-		back.Children(func() {
-			ui.Column(c).Width(390).Padding(20).Gap(16).Background(p.Panel).Border(1, p.Border).Radius(10).Children(func() {
-				ui.Text(c, "设置尚未保存").FontSize(panel.FontTitle).FontWeight(600).TextColor(p.Text)
-				ui.Text(c, question).FontSize(panel.FontBody).TextColor(p.Text)
-				ui.Row(c).Gap(8).Children(func() {
-					if panel.Button(c, p, "继续编辑", 5, 10, 13).Clicked() {
-						m.stay()
-					}
-					if panel.Button(c, p, "放弃修改", 5, 10, 13).Clicked() {
-						m.v = m.Prefs.CurrentView()
-						m.observed = m.v
-						m.syncThemePreview()
-						m.leave()
-					}
-					if panel.Button(c, p, saveLabel, 5, 10, 13).Label(saveLabel).Clicked() {
-						if m.Save() {
-							m.leave()
-						} else {
-							m.stay() // the reason is in the toast; the quit is off
-						}
-					}
+func (m *Model) unsavedDialog() {
+	quitting := func() bool { m.watch(); return m.quitAfter != nil }
+	ui.Show(m.is(func() bool { return m.confirmClose }), func() {
+		ui.Overlay(func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(s.Hex("#00000066")),
+				s.Align(s.Center), s.Justify(s.Center)).Modal().
+				OverlayShortcut(0, ui.KeyEscape, m.do(m.stay)).
+				Children(func() {
+					ui.Column().Style(s.Width(390), s.Padding(20), s.Gap(16), s.Background(pal.Panel), s.BorderWidth(1), s.BorderColor(pal.Border), s.Radius(10)).Children(func() {
+						ui.Text("设置尚未保存").Style(s.FontSize(look.FontTitle), s.FontWeight(600), s.TextColor(pal.Text))
+						ui.Text(func() string {
+							if quitting() {
+								return "是否保存修改后退出 Klip？"
+							}
+							return "是否保存修改后关闭？"
+						}).Style(s.FontSize(look.FontBody), s.TextColor(pal.Text))
+						ui.Row().Style(s.Gap(8)).Children(func() {
+							look.Button("继续编辑", 5, 10, 13).OnClick(m.do(m.stay))
+							look.Button("放弃修改", 5, 10, 13).OnClick(m.do(func() {
+								m.v = m.Prefs.CurrentView()
+								m.observed = m.v
+								m.syncThemePreview()
+								m.leave()
+							}))
+							saveLabel := func() string {
+								if quitting() {
+									return "保存并退出"
+								}
+								return "保存并关闭"
+							}
+							look.Button(saveLabel, 5, 10, 13).Label(saveLabel).OnClick(m.do(func() {
+								if m.Save() {
+									m.leave()
+								} else {
+									m.stay() // the reason is in the toast; the quit is off
+								}
+							}))
+						})
+					})
 				})
-			})
 		})
 	})
 }

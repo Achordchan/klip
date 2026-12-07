@@ -1,9 +1,13 @@
 package panel
 
 import (
+	"image"
+	"image/color"
 	"image/png"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"klip/internal/app"
 	"klip/internal/model"
@@ -22,6 +26,21 @@ func TestShot(t *testing.T) {
 	r.h.TogglePinned(items[1].ID)
 	r.h.Add(model.Item{ID: "00000000-0000-0000-0000-0000000000aa", Kind: model.KindFileList, CapturedAt: items[0].CapturedAt,
 		FilePaths: []string{"/Users/x/报告.pdf", "/Users/x/data.csv"}, CopyCount: 3, ApproxBytes: 2 << 20, ContentHash: model.Ptr("files:AA")})
+	if os.Getenv("KLIP_IMG") == "1" {
+		// An image row: a picture made here, so that it is the same each time.
+		pic := image.NewRGBA(image.Rect(0, 0, 120, 80))
+		for y := 0; y < 80; y++ {
+			for x := 0; x < 120; x++ {
+				pic.Set(x, y, color.RGBA{uint8(x * 2), uint8(y * 3), 180, 255})
+			}
+		}
+		path := filepath.Join(t.TempDir(), "pic.png")
+		f, _ := os.Create(path)
+		png.Encode(f, pic)
+		f.Close()
+		r.h.Add(model.Item{ID: "00000000-0000-0000-0000-0000000000bb", Kind: model.KindImage, CapturedAt: items[0].CapturedAt,
+			ImageFilePath: model.Ptr(path), CopyCount: 1, ContentHash: model.Ptr("image:BB")})
+	}
 	r.ho.update = os.Getenv("KLIP_UPDATE")
 	switch os.Getenv("KLIP_SYNC") {
 	case "working":
@@ -33,7 +52,7 @@ func TestShot(t *testing.T) {
 	}
 	r.m.Reset()
 	if os.Getenv("KLIP_FAV") == "1" {
-		r.m.sec = sectionFavorites
+		r.m.enter(sectionFavorites)
 	}
 	if os.Getenv("KLIP_DIALOG") == "note" {
 		r.m.openNote(r.h.Items()[0])
@@ -44,11 +63,17 @@ func TestShot(t *testing.T) {
 	if os.Getenv("KLIP_TOAST") != "" {
 		r.m.ShowToast("已写回剪贴板")
 	}
+	r.m.Refresh()
 	if os.Getenv("KLIP_DARK") == "1" {
 		r.tt.SetDark(true)
 	}
 	r.tt.Frame()
 	r.tt.Frame()
+	for i := 0; os.Getenv("KLIP_IMG") == "1" && i < 100; i++ {
+		// the thumbnails and what is known of the pictures come in the background
+		r.tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
 	f, _ := os.Create(out)
 	defer f.Close()
 	png.Encode(f, r.tt.Image())

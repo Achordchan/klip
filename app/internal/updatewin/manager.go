@@ -44,6 +44,8 @@ func (mg *Manager) sync(reshow bool) {
 			w = mg.open(want)
 			mg.wins[want] = w
 		}
+		// the state into the signals the windows show, before it shows
+		w.Update(mg.Model.Refresh)
 		w.SetTitle(mg.Model.Title(want))
 		if mg.cur != want || (reshow && !w.IsVisible()) {
 			width, height := w.Size()
@@ -55,13 +57,12 @@ func (mg *Manager) sync(reshow bool) {
 			}
 		}
 		mg.cur = want
-		w.Update(func() {})
 	})
 }
 
 func (mg *Manager) open(k Kind) *mygo.Window {
 	size := Sizes[k]
-	view := map[Kind]func(*ui.Context){Check: mg.Model.ViewCheck, Prompt: mg.Model.ViewPrompt, Progress: mg.Model.ViewProgress, Message: mg.Model.ViewMessage}[k]
+	view := map[Kind]func(){Check: mg.Model.ViewCheck, Prompt: mg.Model.ViewPrompt, Progress: mg.Model.ViewProgress, Message: mg.Model.ViewMessage}[k]
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:          mg.Model.Title(k),
 		Width:          size[0],
