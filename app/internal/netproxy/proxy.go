@@ -15,6 +15,8 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -23,7 +25,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
@@ -117,18 +118,48 @@ func (f *failover) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		// Whether the try got its connection: until it does, the request has
 		// not been sent, and the next way is safe to take.
-		var got atomic.Bool
-		try = try.WithContext(httptrace.WithClientTrace(try.Context(), &httptrace.ClientTrace{
-			GotConn: func(httptrace.GotConnInfo) { got.Store(true) },
+		var (
+			mu       sync.Mutex
+			got, cut bool
+		)
+		ctx, cancel := context.WithCancel(try.Context())
+		if i < len(choices)-1 {
+			// Another way is left: this one has connectFor to give a
+			// connection, so that a proxy that drops what is sent to it does
+			// not hold the request past what its caller waits.
+			t := time.AfterFunc(connectFor, func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if !got {
+					cut = true
+					cancel()
+				}
+			})
+			defer t.Stop()
+		}
+		try = try.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) {
+				mu.Lock()
+				got = true
+				mu.Unlock()
+			},
 		}))
 		resp, err := f.transportFor(p).RoundTrip(try)
 		if err == nil {
+			resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
 			return resp, nil
+		}
+		cancel()
+		mu.Lock()
+		gotConn, timedOut := got, cut
+		mu.Unlock()
+		if timedOut {
+			err = fmt.Errorf("proxy %s: no connection in %s: %w", p.Host, connectFor, err)
 		}
 		// A certificate the server's name does not match is the server's,
 		// whichever way is taken.
 		var cert *tls.CertificateVerificationError
-		if got.Load() || req.Context().Err() != nil || errors.As(err, &cert) {
+		if gotConn || req.Context().Err() != nil || errors.As(err, &cert) {
 			return nil, err
 		}
 		if p != direct {
@@ -137,6 +168,22 @@ func (f *failover) RoundTrip(req *http.Request) (*http.Response, error) {
 		last = err
 	}
 	return nil, last
+}
+
+// connectFor is how long a try that has another way after it waits for its
+// connection (a variable for tests).
+var connectFor = 10 * time.Second
+
+// cancelOnClose ends a try's context when its response body is closed.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
 }
 
 // settings are the system's proxy settings: the script's address, the fixed

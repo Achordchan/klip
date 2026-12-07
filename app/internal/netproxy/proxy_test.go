@@ -576,3 +576,61 @@ func TestPACDirectFallback(t *testing.T) {
 		}
 	}
 }
+
+// A script's first proxy that takes the connection attempt and never answers
+// (packets dropped): the try gives up after connectFor, the request goes
+// through the next proxy, and the first is passed over from then on.
+func TestPACFailoverStalledDial(t *testing.T) {
+	old := connectFor
+	connectFor = 200 * time.Millisecond
+	defer func() { connectFor = old }()
+	stalled := "10.255.255.1:3128"
+	release := make(chan struct{})
+	defer close(release)
+	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "via b") }))
+	defer b.Close()
+	r := &resolver{
+		envSet: func() bool { return false },
+		system: func() settings { return settings{PAC: "http://pac/"} },
+		pac: func(string, *url.URL) (string, error) {
+			return stalled + ";" + strings.TrimPrefix(b.URL, "http://"), nil
+		},
+		now: func() time.Time { return time.Unix(1, 0) },
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = r.proxyFunc
+	base := tr.DialContext
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == stalled {
+			<-release // the transport dials apart from the request: only the test ends this
+			return nil, errors.New("dropped")
+		}
+		return base(ctx, network, addr)
+	}
+	defer tr.CloseIdleConnections()
+	c := &http.Client{Transport: &failover{base: tr, r: r}}
+	start := time.Now()
+	resp, err := c.Get("http://sync.test/a")
+	if err != nil {
+		t.Fatalf("no failover from a stalled proxy: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(got) != "via b" || time.Since(start) > 5*time.Second {
+		t.Fatalf("got %q after %s", got, time.Since(start))
+	}
+	if p, _ := r.proxy(req(t, "http://sync.test/a")); p == nil || p.Host != strings.TrimPrefix(b.URL, "http://") {
+		t.Fatalf("the stalled proxy is still first: %s", str(p))
+	}
+	// The response's body is read after the try's timer would have fired.
+	time.Sleep(2 * connectFor)
+	resp, err = c.Get("http://sync.test/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * connectFor)
+	if got, err := io.ReadAll(resp.Body); err != nil || string(got) != "via b" {
+		t.Fatalf("body after the timer: %q %v", got, err)
+	}
+	resp.Body.Close()
+}
