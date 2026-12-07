@@ -95,7 +95,10 @@ func systemPAC(pacURL string, u *url.URL) (string, error) {
 	}
 	defer procCloseHandle.Call(h)
 	procSetTimeouts.Call(h, pacTimeoutMs, pacTimeoutMs, pacTimeoutMs, pacTimeoutMs)
-	opts := autoProxyOptions{Flags: autoProxyConfigURL, AutoConfigURL: script, AutoLogonIfChallenged: 1}
+	// No automatic sign-in: a script's server (or whoever answers for it on
+	// the network) asking for credentials gets none of the user's Windows
+	// ones. A script behind a sign-in is not had, and the fixed proxy serves.
+	opts := autoProxyOptions{Flags: autoProxyConfigURL, AutoConfigURL: script}
 	var info proxyInfo
 	r, _, e := procGetProxyForURL.Call(h, uintptr(unsafe.Pointer(target)), uintptr(unsafe.Pointer(&opts)), uintptr(unsafe.Pointer(&info)))
 	if r == 0 {

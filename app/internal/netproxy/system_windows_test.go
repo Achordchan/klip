@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 )
 
@@ -28,5 +29,32 @@ func TestSystemPAC(t *testing.T) {
 	d, _ := url.Parse("https://direct.test/")
 	if list, err := systemPAC(srv.URL+"/proxy.pac", d); err != nil || list != "" {
 		t.Fatalf("DIRECT: %q %v", list, err)
+	}
+}
+
+// A script's server that asks for a sign-in gets no credentials of the user:
+// the script is not had, and nothing was sent but the plain request.
+func TestSystemPACNoAutoLogon(t *testing.T) {
+	var mu sync.Mutex
+	var auth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auth = append(auth, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Add("WWW-Authenticate", "Negotiate")
+		w.Header().Add("WWW-Authenticate", "NTLM")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse("https://github.com/")
+	if list, err := systemPAC(srv.URL+"/proxy.pac", u); err == nil {
+		t.Fatalf("a script behind a sign-in was had: %q", list)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, a := range auth {
+		if a != "" {
+			t.Fatalf("credentials sent: %q", a)
+		}
 	}
 }

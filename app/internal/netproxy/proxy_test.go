@@ -1,9 +1,13 @@
 package netproxy
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -186,4 +190,119 @@ func TestTransportUsesFunc(t *testing.T) {
 	// The system's settings, whatever they are on this machine, are read
 	// without failing.
 	_ = systemSettings()
+}
+
+func TestPACTarget(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"https://user:pw@sync.test/sync/blob/ab?x=1#f", "https://sync.test/"},
+		{"https://sync.test:8443", "https://sync.test:8443/"},
+		{"http://user:pw@nas.lan/sync/a%2Fb?x=1#f", "http://nas.lan/sync/a%2Fb?x=1"},
+		{"http://nas.lan", "http://nas.lan/"},
+	} {
+		u, _ := url.Parse(c.in)
+		if got := pacTarget(u).String(); got != c.want {
+			t.Errorf("pacTarget(%s) = %s, want %s", c.in, got, c.want)
+		}
+	}
+	// What the script is asked about, and what is cached apart.
+	var asked []string
+	r := &resolver{
+		envSet: func() bool { return false },
+		system: func() settings { return settings{PAC: "http://pac/"} },
+		pac: func(_ string, u *url.URL) (string, error) {
+			asked = append(asked, u.String())
+			if strings.HasPrefix(u.Path, "/sync/") {
+				return "10.0.0.1:1", nil
+			}
+			return "", nil
+		},
+		now: func() time.Time { return time.Unix(1, 0) },
+	}
+	for _, s := range []string{"http://nas.lan/sync/a", "http://nas.lan/other", "http://nas.lan/sync/a", "https://sync.test/a", "https://sync.test/b"} {
+		_, _ = r.proxy(req(t, s))
+	}
+	if u, _ := r.proxy(req(t, "http://nas.lan/sync/a")); str(u) != "http://10.0.0.1:1" {
+		t.Fatalf("by path: %s", str(u))
+	}
+	if u, _ := r.proxy(req(t, "http://nas.lan/other")); u != nil {
+		t.Fatalf("other path: %s", str(u))
+	}
+	if want := []string{"http://nas.lan/sync/a", "http://nas.lan/other", "https://sync.test/"}; strings.Join(asked, " ") != strings.Join(want, " ") {
+		t.Fatalf("asked %v, want %v", asked, want)
+	}
+}
+
+// A request that ends stops waiting for a script that does not answer; the
+// script runs once for everyone, and its answer is kept.
+func TestPACCancel(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	r := &resolver{
+		envSet: func() bool { return false },
+		system: func() settings { return settings{PAC: "http://pac/", Server: "fixed:1"} },
+		pac: func(string, *url.URL) (string, error) {
+			calls.Add(1)
+			<-release
+			return "10.0.0.1:1", nil
+		},
+		now: func() time.Time { return time.Unix(1, 0) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	waiting := make(chan error, 2)
+	for range 2 {
+		go func() {
+			r2, _ := http.NewRequestWithContext(ctx, "GET", "https://sync.test/a", nil)
+			_, err := r.proxy(r2)
+			waiting <- err
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	for range 2 {
+		select {
+		case err := <-waiting:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("still waiting for the script after the request ended")
+		}
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		u, err := r.proxy(req(t, "https://sync.test/b"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if str(u) == "http://10.0.0.1:1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the run's answer: %s", str(u))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("script ran %d times", n)
+	}
+}
+
+func TestPACCacheBounded(t *testing.T) {
+	now := time.Unix(1, 0)
+	r := &resolver{
+		envSet: func() bool { return false },
+		system: func() settings { return settings{PAC: "http://pac/"} },
+		pac:    func(string, *url.URL) (string, error) { return "", nil },
+		now:    func() time.Time { return now },
+	}
+	for i := range 3 * pacKept {
+		_, _ = r.proxy(req(t, "http://nas.lan/blob/"+strconv.Itoa(i)))
+		if i == pacKept {
+			now = now.Add(pacFor)
+		}
+	}
+	if n := len(r.pacs); n > pacKept {
+		t.Fatalf("%d answers kept", n)
+	}
 }

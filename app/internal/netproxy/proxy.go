@@ -12,6 +12,7 @@
 package netproxy
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/url"
@@ -41,14 +42,23 @@ type settings struct {
 
 const (
 	settingsFor = 10 * time.Second // the system's settings are read again after this
-	pacFor      = 5 * time.Minute  // a script's answer for a host is kept this long
+	pacFor      = 5 * time.Minute  // a script's answer for an address is kept this long
 	pacErrFor   = time.Minute      // and its failure this long
+	pacKept     = 256              // answers kept at most
 )
 
 type pacAnswer struct {
 	list string // "" for DIRECT
 	err  error
 	at   time.Time
+}
+
+// pacRun is a run of the script under way: the requests that need its answer
+// wait for done, or for their own end.
+type pacRun struct {
+	done chan struct{}
+	list string
+	err  error
 }
 
 type resolver struct {
@@ -60,10 +70,11 @@ type resolver struct {
 	pac func(pacURL string, u *url.URL) (string, error)
 	now func() time.Time
 
-	mu     sync.Mutex
-	set    settings
-	readAt time.Time
-	pacs   map[string]pacAnswer
+	mu      sync.Mutex
+	set     settings
+	readAt  time.Time
+	pacs    map[string]pacAnswer
+	running map[string]*pacRun
 }
 
 var std = &resolver{envSet: envSet, env: http.ProxyFromEnvironment, system: systemSettings, pac: systemPAC, now: time.Now}
@@ -89,11 +100,15 @@ func (r *resolver) proxy(req *http.Request) (*url.URL, error) {
 	}
 	s := r.settings()
 	if s.PAC != "" && r.pac != nil {
-		if list, err := r.runPAC(s.PAC, u); err == nil {
+		list, err := r.runPAC(req.Context(), s.PAC, u)
+		if err == nil {
 			if list == "" {
 				return nil, nil
 			}
 			return parseServer(list, u.Scheme), nil
+		}
+		if cerr := req.Context().Err(); cerr != nil {
+			return nil, cerr
 		}
 		// The script could not be had or run: the fixed proxy, if any.
 	}
@@ -112,23 +127,79 @@ func (r *resolver) settings() settings {
 	return r.set
 }
 
-func (r *resolver) runPAC(pacURL string, u *url.URL) (string, error) {
-	key := pacURL + "\x00" + u.Scheme + "\x00" + u.Host
+// pacTarget is the address the script is asked about. For https it is the
+// origin alone, as Chrome and Firefox give it: the path and query of an https
+// request are not the network's to see, and a script can carry what it is
+// given off the machine (in a DNS lookup, say). For http, which the network
+// sees whole anyway, it is the whole address, so a script that routes by path
+// is followed. Never the user name, password or fragment.
+func pacTarget(u *url.URL) *url.URL {
+	t := &url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/"}
+	if !strings.EqualFold(u.Scheme, "https") {
+		t.Path, t.RawPath, t.RawQuery = u.Path, u.RawPath, u.RawQuery
+		if t.Path == "" {
+			t.Path = "/"
+		}
+	}
+	return t
+}
+
+// runPAC is the script's answer for u, from the cache while it is fresh. The
+// script runs once for the requests that ask at the same time; a request that
+// ends (cancelled, past its deadline) stops waiting for it, and the run goes
+// on to fill the cache.
+func (r *resolver) runPAC(ctx context.Context, pacURL string, u *url.URL) (string, error) {
+	target := pacTarget(u)
+	key := pacURL + "\x00" + target.String()
 	now := r.now()
 	r.mu.Lock()
-	a, ok := r.pacs[key]
-	r.mu.Unlock()
-	if ok && (a.err == nil && now.Sub(a.at) < pacFor || a.err != nil && now.Sub(a.at) < pacErrFor) {
+	if a, ok := r.pacs[key]; ok && (a.err == nil && now.Sub(a.at) < pacFor || a.err != nil && now.Sub(a.at) < pacErrFor) {
+		r.mu.Unlock()
 		return a.list, a.err
 	}
-	list, err := r.pac(pacURL, &url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/"})
-	r.mu.Lock()
+	run, ok := r.running[key]
+	if !ok {
+		run = &pacRun{done: make(chan struct{})}
+		if r.running == nil {
+			r.running = map[string]*pacRun{}
+		}
+		r.running[key] = run
+		go func() {
+			list, err := r.pac(pacURL, target)
+			r.mu.Lock()
+			run.list, run.err = list, err
+			r.keep(key, pacAnswer{list: list, err: err, at: now})
+			delete(r.running, key)
+			r.mu.Unlock()
+			close(run.done)
+		}()
+	}
+	r.mu.Unlock()
+	select {
+	case <-run.done:
+		return run.list, run.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// keep puts an answer in the cache, which holds pacKept at most: when it is
+// full the stale answers go, and if none is stale, all of them. r.mu is held.
+func (r *resolver) keep(key string, a pacAnswer) {
 	if r.pacs == nil {
 		r.pacs = map[string]pacAnswer{}
 	}
-	r.pacs[key] = pacAnswer{list: list, err: err, at: now}
-	r.mu.Unlock()
-	return list, err
+	if _, ok := r.pacs[key]; !ok && len(r.pacs) >= pacKept {
+		for k, old := range r.pacs {
+			if a.at.Sub(old.at) >= pacFor || old.err != nil && a.at.Sub(old.at) >= pacErrFor {
+				delete(r.pacs, k)
+			}
+		}
+		if len(r.pacs) >= pacKept {
+			clear(r.pacs)
+		}
+	}
+	r.pacs[key] = a
 }
 
 // loopback says whether host is this machine.
