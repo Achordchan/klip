@@ -41,7 +41,23 @@ func (p *program) changeStorage() {
 		mygo.Dialog.Message(mygo.MessageOptions{Parent: p.prefsWin, Type: mygo.MessageError, Title: "无法迁移", Message: err.Error()})
 		return
 	}
-	answer, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: p.prefsWin, Type: mygo.MessageQuestion, Title: "迁移存储位置", Message: "将迁移全部历史记录、图片、文件及设置，然后重启 Klip。", Detail: "新位置：" + target + "\n旧目录保留为备份，不会自动删除。", Buttons: []string{"取消", "迁移并重启"}, DefaultButton: 0, CancelButton: 0})
+	// Whether the new folder can be made the user's alone is known now, before
+	// anything is stopped: a folder that cannot be is refused here, and one on
+	// a volume that keeps no access control is taken only once the user knows.
+	protection, err := storage.Check(target)
+	if err != nil {
+		mygo.Dialog.Message(mygo.MessageOptions{Parent: p.prefsWin, Type: mygo.MessageError, Title: "无法迁移", Message: err.Error()})
+		return
+	}
+	confirm := mygo.MessageOptions{Parent: p.prefsWin, Type: mygo.MessageQuestion, Title: "迁移存储位置", Message: "将迁移全部历史记录、图片、文件及设置，然后重启 Klip。", Detail: "新位置：" + target + "\n旧目录保留为备份，不会自动删除。", Buttons: []string{"取消", "迁移并重启"}, DefaultButton: 0, CancelButton: 0}
+	unprotected := protection == storage.Unprotectable
+	if unprotected {
+		confirm.Type = mygo.MessageWarning
+		confirm.Message = "新位置无法限制谁能读取其中的文件。"
+		confirm.Detail = "新位置：" + target + "\n这个位置（U 盘、移动硬盘、网络位置或云盘等）不支持设置访问权限。Klip 的设置里存有云同步的登录信息，能打开这个位置的人或程序都可能读到它。建议改选本机磁盘上的文件夹。\n迁移会带走全部历史记录、图片、文件及设置，然后重启 Klip；旧目录保留为备份，不会自动删除。"
+		confirm.Buttons = []string{"取消", "仍要迁移并重启"}
+	}
+	answer, err := mygo.Dialog.Message(confirm)
 	if err != nil || answer.Button != 1 {
 		return
 	}
@@ -74,7 +90,7 @@ func (p *program) changeStorage() {
 		p.prefs.Wait()
 		err := p.app.StopForMigration(ctx)
 		if err == nil {
-			err = storage.Migrate(p.layout.Root, target, selection, func(done, total int) {
+			err = storage.Migrate(p.layout.Root, target, selection, unprotected, func(done, total int) {
 				progress.Update(func() { status.Set(fmt.Sprintf("正在复制并校验文件：%d / %d", done, total)) })
 			})
 		}
