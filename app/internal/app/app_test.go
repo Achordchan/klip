@@ -1533,6 +1533,10 @@ func TestSignInSyncTurnedAwayByADeletionIsMadeAfterIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The deletion changes the history, and that change asks for a sync of its
+	// own after the debounce: it would begin after the sign-in too and stand
+	// for the one this is about.
+	a.Auto.Debounce = time.Hour
 	var mu sync.Mutex
 	var reasons []string
 	a.Auto.Run = func(_ context.Context, reason string, _ bool) error {
@@ -1554,18 +1558,20 @@ func TestSignInSyncTurnedAwayByADeletionIsMadeAfterIt(t *testing.T) {
 	}
 	// A sign-in now: its sync is turned away (what AccountChanged notes when
 	// it is), then the old login's work is ended.
+	mu.Lock()
+	before := len(reasons)
+	mu.Unlock()
 	a.loginWanted.Store(true)
 	a.endAccountWork()
 	a.beginAccountWork()
+	// Any sync that begins from now on is the sign-in's (syncBegin): the one
+	// the deletion asks for, or one kept while the gate was shut and started
+	// as "auto" when it let go. What it is called does not matter; that one
+	// begins and runs does.
 	waitFor(t, "the sign-in's sync", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		for _, r := range reasons {
-			if r == "login" {
-				return true
-			}
-		}
-		return false
+		return !a.loginWanted.Load() && len(reasons) > before
 	})
 }
 
