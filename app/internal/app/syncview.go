@@ -155,6 +155,14 @@ var stageNames = map[string]string{
 }
 
 func (a *App) syncBegin(reason string, manual bool) {
+	// A sync that begins after a sign-in asked for one is that sync, whatever
+	// it is called: it runs for the account signed in now and reads the
+	// history as it is now. Only a sync that was already running when it was
+	// asked for leaves it owed (syncDone asks again). Waiting for one called
+	// "login" never ended: the request made at the end of a sync found the
+	// next one (a change, an event, owed at that end too) already running, was
+	// kept as "auto", and asked again at its end, without end.
+	a.loginWanted.Store(false)
 	a.mu.Lock()
 	a.viewSeq++ // a pause of the one before ends nothing of this
 	a.mu.Unlock()

@@ -985,12 +985,10 @@ func (a *App) syncDone(reason string, manual bool, err error) {
 	if err == nil && !manual && current {
 		a.initialOK.Store(true)
 	}
-	if reason == "login" && current {
-		a.loginWanted.Store(false)
-	} else if a.loginWanted.Load() {
+	if a.loginWanted.Load() {
 		// The sync for the new sign-in was asked for while this one ran and was
-		// turned away. The runner is still marked busy until this returns, so
-		// ask again a moment later.
+		// turned away (a sync that begins pays it: syncBegin). The runner is
+		// still marked busy until this returns, so ask again a moment later.
 		time.AfterFunc(100*time.Millisecond, func() {
 			if ctx := a.acct(); ctx.Err() == nil {
 				a.Auto.Trigger(ctx, "login", false)
