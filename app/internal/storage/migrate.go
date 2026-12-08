@@ -114,17 +114,67 @@ func inside(root, path string) bool {
 	return err == nil && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// Protection is what can be done about who reads a folder.
+type Protection int
+
+const (
+	// Protectable: the folder is made the current user's alone before
+	// anything is copied (makePrivate).
+	Protectable Protection = iota
+	// Unprotectable: the volume keeps no access control of its own (a FAT or
+	// exFAT drive, a cloud drive) or is another machine's (a share, a mapped
+	// drive), whose own rules decide who reads it. Nothing set here would
+	// hold; the user is told and decides.
+	Unprotectable
+)
+
+// Seams for the tests of Migrate's policy.
+var (
+	protectionOf = protection
+	privatize    = makePrivate
+)
+
+// Check says, without changing anything, whether target can be made the
+// current user's alone. An error is a folder that could be but cannot be by
+// this user (somebody else's): it is refused, as Migrate would refuse it once
+// the application is stopped.
+func Check(target string) (Protection, error) { return protectionOf(target) }
+
+// keepsACLs is the decision for Windows, apart from the calls that feed it:
+// a volume that keeps access control lists (FILE_PERSISTENT_ACLS), and is not
+// another machine's (DRIVE_REMOTE: a server reports persistent ACLs of its
+// own, which an ACL naming this machine's accounts does not govern).
+func keepsACLs(fileSystemFlags, driveType uint32) bool {
+	const persistentACLs, driveRemote = 0x00000008, 4
+	return fileSystemFlags&persistentACLs != 0 && driveType != driveRemote
+}
+
 // Migrate requires all source writers to be stopped. Selection changes last;
-// failed attempts remove only files created by this invocation.
-func Migrate(source, target, selection string, progress func(int, int)) error {
+// failed attempts remove only files created by this invocation. An
+// unprotectable target is taken only when the user accepted it
+// (allowUnprotected, after Check said so).
+func Migrate(source, target, selection string, allowUnprotected bool, progress func(int, int)) error {
 	dst, err := Validate(source, target, selection)
 	if err != nil {
 		return err
 	}
 	// Before anything is copied: the settings, with the login's tokens, must
-	// not inherit what the chosen folder lets others do.
-	if err := makePrivate(dst); err != nil {
-		return fmt.Errorf("无法把新目录设为仅当前用户可访问：%w", err)
+	// not inherit what the chosen folder lets others do. Asked again here,
+	// not taken from the answer the user saw.
+	protection, err := protectionOf(dst)
+	if err != nil {
+		return err
+	}
+	switch {
+	case protection == Unprotectable && !allowUnprotected:
+		return errors.New("新位置无法限制访问，迁移前需要确认")
+	case protection == Unprotectable:
+		// Nothing is attempted: an ACL that names this machine's accounts,
+		// half taken by a share, could lock the user out of their own data.
+	default:
+		if err := privatize(dst); err != nil {
+			return fmt.Errorf("无法把新目录设为仅当前用户可访问：%w", err)
+		}
 	}
 	src, err := filepath.Abs(source)
 	if err != nil {

@@ -43,3 +43,7 @@ func checkPrivate(dir string) error {
 	}
 	return nil
 }
+
+// protection keeps the rule these systems have had: the target is made
+// private (makePrivate) or refused; no volume is taken as it is.
+func protection(string) (Protection, error) { return Protectable, nil }

@@ -23,7 +23,7 @@ func TestMigrationCopiesAndRemapsWithoutDeletingSource(t *testing.T) {
 	b, _ := json.Marshal(items)
 	b = append(b, []byte("\n\t \t")...)
 	os.WriteFile(filepath.Join(src, "history.json"), b, 0600)
-	if err := Migrate(src, dst, selection, nil); err != nil {
+	if err := Migrate(src, dst, selection, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Join(dst, "history.json"))
@@ -66,7 +66,7 @@ func TestSelectionFailureKeepsOldLocationAndCleansCopies(t *testing.T) {
 	if err := os.Mkdir(selection, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := Migrate(src, dst, selection, nil); err == nil {
+	if err := Migrate(src, dst, selection, false, nil); err == nil {
 		t.Fatal("expected selection failure")
 	}
 	entries, _ := os.ReadDir(dst)
@@ -82,7 +82,7 @@ func TestInvalidHistoryNeverChangesSelection(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	selection := filepath.Join(t.TempDir(), "location.json")
 	os.WriteFile(filepath.Join(src, "history.json"), []byte("broken"), 0600)
-	if err := Migrate(src, dst, selection, nil); err == nil {
+	if err := Migrate(src, dst, selection, false, nil); err == nil {
 		t.Fatal("invalid history accepted")
 	}
 	if _, err := os.Stat(selection); !os.IsNotExist(err) {
@@ -121,7 +121,7 @@ func TestUserFileNamedLikeAJournalDoesNotBlockMigration(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(dir, "payload-journal.pdf"), []byte("user"), 0600)
 	os.WriteFile(filepath.Join(src, "history.json"), []byte("[]"), 0600)
-	if err := Migrate(src, dst, selection, nil); err != nil {
+	if err := Migrate(src, dst, selection, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dst, "files", "12", "payload-journal.pdf")); err != nil {
@@ -139,7 +139,7 @@ func TestMigrationMakesTheTargetPrivate(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(src, "history.json"), []byte("[]"), 0600)
 	os.WriteFile(filepath.Join(src, "settings.json"), []byte(`{"AuthRefreshToken":"secret"}`), 0600)
-	if err := Migrate(src, dst, filepath.Join(t.TempDir(), "location.json"), nil); err != nil {
+	if err := Migrate(src, dst, filepath.Join(t.TempDir(), "location.json"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(dst)
@@ -191,7 +191,7 @@ func TestHistoryPathsSpelledInAnotherCaseAreMoved(t *testing.T) {
 	items, _ := json.Marshal([]map[string]any{{"ImageFilePath": saved, "FilePaths": []string{saved}}})
 	os.WriteFile(filepath.Join(src, "history.json"), items, 0600)
 	dst := t.TempDir()
-	if err := Migrate(src, dst, filepath.Join(t.TempDir(), "location.json"), nil); err != nil {
+	if err := Migrate(src, dst, filepath.Join(t.TempDir(), "location.json"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Join(dst, "history.json"))
@@ -216,7 +216,7 @@ func TestRejectsTargetHoldingTheSelection(t *testing.T) {
 		if _, err := Validate(src, dst, selection); err == nil {
 			t.Errorf("%s accepted as a target", name)
 		}
-		if err := Migrate(src, dst, selection, nil); err == nil {
+		if err := Migrate(src, dst, selection, false, nil); err == nil {
 			t.Errorf("%s: migration went ahead", name)
 		}
 	}
@@ -234,7 +234,7 @@ func TestHistoryPathsTakeTheCopiedSpelling(t *testing.T) {
 	saved := filepath.Join(src, "images", "A.PNG") // found on a volume that ignores case
 	items, _ := json.Marshal([]map[string]any{{"ImageFilePath": saved}})
 	os.WriteFile(filepath.Join(src, "history.json"), items, 0600)
-	if err := Migrate(src, dst, filepath.Join(t.TempDir(), "location.json"), nil); err != nil {
+	if err := Migrate(src, dst, filepath.Join(t.TempDir(), "location.json"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Join(dst, "history.json"))

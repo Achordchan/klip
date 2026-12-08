@@ -21,7 +21,7 @@ func TestMigrationClearsInheritedACL(t *testing.T) {
 	src := t.TempDir()
 	os.WriteFile(filepath.Join(src, "history.json"), []byte("[]"), 0600)
 	os.WriteFile(filepath.Join(src, "settings.json"), []byte(`{"AuthRefreshToken":"secret"}`), 0600)
-	if err := Migrate(src, dst, filepath.Join(t.TempDir(), "location.json"), nil); err != nil {
+	if err := Migrate(src, dst, filepath.Join(t.TempDir(), "location.json"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{dst, filepath.Join(dst, "settings.json")} {
