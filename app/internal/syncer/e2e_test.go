@@ -509,16 +509,31 @@ func TestProgressSteps(t *testing.T) {
 	if _, err := a.s.Run(ctx, func(p syncer.Progress) { seen = append(seen, p) }, "t"); err != nil {
 		t.Fatal(err)
 	}
-	var codes []string
+	// A step is told again as it goes (the blobs: how many are up), so the
+	// steps are the codes as they change.
+	var steps []syncer.Progress
+	var blobs []syncer.Progress
 	for _, p := range seen {
+		if len(steps) == 0 || steps[len(steps)-1].Code != p.Code {
+			steps = append(steps, p)
+		}
+		if p.Code == "upload_blobs" {
+			blobs = append(blobs, p)
+		}
+	}
+	var codes []string
+	for _, p := range steps {
 		codes = append(codes, p.Code)
 	}
 	want := "check_remote prepare_local export_snapshot upload_blobs upload_snapshot"
 	if strings.Join(codes, " ") != want {
-		t.Errorf("steps %v", codes)
+		t.Fatalf("steps %v", codes)
 	}
-	if seen[1].Percent != 30 || seen[2].Percent != 52 || seen[3].Percent != 68 || seen[4].Percent != 84 {
-		t.Errorf("percents %+v", seen)
+	if steps[1].Percent != 30 || steps[2].Percent != 52 || steps[3].Percent != 68 || steps[4].Percent != 84 {
+		t.Errorf("percents %+v", steps)
+	}
+	if last := blobs[len(blobs)-1]; last.Total != 1 || last.Done != 1 {
+		t.Errorf("the blob step ends at %d/%d; want 1/1", last.Done, last.Total)
 	}
 }
 
