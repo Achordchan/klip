@@ -440,6 +440,48 @@ func TestLoginSyncAskedForDuringASyncIsNotLost(t *testing.T) {
 	})
 }
 
+// The sync owed for a sign-in asked for while another ran is paid by the next
+// one that runs, whatever it is called: a sync takes longer than the moment
+// the end of one waits before asking for it again, so that request always
+// found the runner busy, became an "auto" sync, and the debt was never paid
+// (a redeemed card, which counts as a sign-in, then synced without end).
+func TestLoginSyncOwedDuringASyncIsPaidOnce(t *testing.T) {
+	a, err := New(Config{
+		Layout: paths.Layout{Root: t.TempDir()}, Clipboard: &fakeClip{}, ChangeSeq: (&fakeClip{}).seq.Load,
+		Interval: 5 * time.Millisecond, BaseURL: "http://127.0.0.1:1", Logf: t.Logf,
+		StartupRetry: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	var runs atomic.Int32
+	a.Auto.CanSync = func() bool { return true }
+	a.Auto.Run = func(ctx context.Context, reason string, manual bool) error {
+		if runs.Add(1) == 1 {
+			<-release // the long first upload
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond) // a sync of a real server takes a while
+		return nil
+	}
+	a.Start()
+	defer a.Stop()
+	waitFor(t, "first sync running", func() bool { return runs.Load() == 1 })
+	a.AccountChanged(true) // the card redeemed while it runs
+	close(release)
+	waitFor(t, "the owed sync", func() bool { return runs.Load() >= 2 })
+	time.Sleep(time.Second)
+	before := runs.Load()
+	time.Sleep(time.Second)
+	if n := runs.Load() - before; n != 0 {
+		t.Fatalf("%d more syncs in a second with nothing to do: the sync owed for the sign-in is never paid", n)
+	}
+	if a.loginWanted.Load() {
+		t.Fatal("the sign-in's sync is still owed after syncs ran")
+	}
+}
+
 func TestChangeDuringASyncIsSyncedAfterIt(t *testing.T) {
 	a, err := New(Config{
 		Layout: paths.Layout{Root: t.TempDir()}, Clipboard: &fakeClip{}, ChangeSeq: (&fakeClip{}).seq.Load,
