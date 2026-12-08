@@ -786,7 +786,7 @@ func (s *Syncer) upload(ctx context.Context, progress func(Progress), reason, ac
 	refs := syncclient.NoBlobRefs
 	if len(exp.Blobs) > 0 {
 		report(progress, "upload_blobs", "上传二进制对象", 68)
-		if token, refs, err = s.uploadMissingBlobsWithRefresh(ctx, token, exp, started, reason, account); err != nil {
+		if token, refs, err = s.uploadMissingBlobsWithRefresh(ctx, progress, token, exp, started, reason, account); err != nil {
 			return nil, fp, err
 		}
 	}
@@ -817,7 +817,7 @@ func (s *Syncer) upload(ctx context.Context, progress func(Progress), reason, ac
 			return err
 		}
 		s.timing("upload", "blob_refs_rejected", started, reason+tag)
-		if token, refs, err = s.uploadMissingBlobsWithRefresh(ctx, token, exp, started, reason+tag+";refs_rejected", account); err != nil {
+		if token, refs, err = s.uploadMissingBlobsWithRefresh(ctx, progress, token, exp, started, reason+tag+";refs_rejected", account); err != nil {
 			return err
 		}
 		if err := s.ensureAccount(token, account); err != nil {
@@ -844,7 +844,7 @@ func (s *Syncer) upload(ctx context.Context, progress func(Progress), reason, ac
 			return nil, fp, err
 		}
 		if len(exp.Blobs) > 0 {
-			if token, refs, err = s.uploadMissingBlobsWithRefresh(ctx, token, exp, started, reason+";after_refresh", account); err != nil {
+			if token, refs, err = s.uploadMissingBlobsWithRefresh(ctx, progress, token, exp, started, reason+";after_refresh", account); err != nil {
 				return nil, fp, err
 			}
 		}
@@ -860,11 +860,11 @@ func (s *Syncer) upload(ctx context.Context, progress func(Progress), reason, ac
 
 // uploadMissingBlobsWithRefresh returns the access token in use and the refs
 // for UploadSnapshot.
-func (s *Syncer) uploadMissingBlobsWithRefresh(ctx context.Context, token string, exp snapshot.ExportResult, started time.Time, reason, account string) (string, string, error) {
+func (s *Syncer) uploadMissingBlobsWithRefresh(ctx context.Context, progress func(Progress), token string, exp snapshot.ExportResult, started time.Time, reason, account string) (string, string, error) {
 	if err := s.ensureAccount(token, account); err != nil {
 		return token, "", err
 	}
-	refs, err := s.uploadMissingBlobs(ctx, token, exp, started, reason, account)
+	refs, err := s.uploadMissingBlobs(ctx, progress, token, exp, started, reason, account)
 	if err == nil || !isAuthError(err) {
 		return token, refs, err
 	}
@@ -878,7 +878,7 @@ func (s *Syncer) uploadMissingBlobsWithRefresh(ctx context.Context, token string
 	if token, err = s.tokenFor(account); err != nil {
 		return token, "", err
 	}
-	refs, err = s.uploadMissingBlobs(ctx, token, exp, started, reason+";blob_refresh", account)
+	refs, err = s.uploadMissingBlobs(ctx, progress, token, exp, started, reason+";blob_refresh", account)
 	return token, refs, err
 }
 
@@ -886,7 +886,7 @@ func (s *Syncer) uploadMissingBlobsWithRefresh(ctx context.Context, token string
 // and sends those. The question names every blob of the snapshot, which
 // declares them: the answer's token, returned here, goes with the snapshot
 // upload. It is empty when the server does not take declarations.
-func (s *Syncer) uploadMissingBlobs(ctx context.Context, token string, exp snapshot.ExportResult, started time.Time, reason, account string) (string, error) {
+func (s *Syncer) uploadMissingBlobs(ctx context.Context, progress func(Progress), token string, exp snapshot.ExportResult, started time.Time, reason, account string) (string, error) {
 	seen := map[string]bool{}
 	var unique []snapshot.Blob
 	for _, b := range exp.Blobs {
@@ -912,22 +912,97 @@ func (s *Syncer) uploadMissingBlobs(ctx context.Context, token string, exp snaps
 		missing[strings.ToLower(h)] = true
 	}
 	s.timing("upload", "check_missing_blobs", started, fmt.Sprintf("%s;total=%d;missing=%d", reason, len(unique), len(missing)))
+	var todo []snapshot.Blob
 	for _, b := range unique {
-		if err := ctx.Err(); err != nil {
-			return "", err
+		if missing[strings.ToLower(b.SHA256)] {
+			todo = append(todo, b)
 		}
-		if !missing[strings.ToLower(b.SHA256)] {
-			continue
-		}
-		if err := s.ensureAccount(token, account); err != nil {
-			return "", err
-		}
-		if err := s.cfg.Client.UploadBlob(ctx, token, b.SHA256, b.SourcePath); err != nil {
-			return "", err
-		}
+	}
+	if err := s.uploadBlobs(ctx, progress, token, account, todo); err != nil {
+		return "", err
 	}
 	s.timing("upload", "upload_blobs", started, fmt.Sprintf("%s;uploaded=%d;refs=%t", reason, len(missing), check.RefsToken != ""))
 	return check.RefsToken, nil
+}
+
+// blobUploads is how many blobs are sent at once. Each upload waits a round
+// trip for the server's answer; a few at a time keep the line busy through
+// those waits (one after the other, 81 pictures took four minutes) without
+// crowding a slow line. The server takes uploads of different blobs side by
+// side and counts them against the quota as they come.
+const blobUploads = 4
+
+// uploadBlobs sends blobs, blobUploads at a time, and reports how many are
+// done. The first failure stops the others and is the error returned (a
+// token the server refused, a full quota): what the callers look at to
+// refresh, pause or retry. What went up before it stays on the server, and
+// the next check finds it there.
+func (s *Syncer) uploadBlobs(ctx context.Context, progress func(Progress), token, account string, blobs []snapshot.Blob) error {
+	if len(blobs) == 0 {
+		return ctx.Err()
+	}
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var mu sync.Mutex
+	var first error
+	done := 0
+	report := func() {
+		// Under mu: the count never goes back, whichever upload ends first.
+		if progress != nil {
+			progress(Progress{Code: "upload_blobs", Message: "上传二进制对象", Percent: 68 + 15*done/len(blobs), Done: done, Total: len(blobs)})
+		}
+	}
+	mu.Lock()
+	report()
+	mu.Unlock()
+	fail := func(err error) {
+		mu.Lock()
+		if first == nil {
+			first = err
+		}
+		mu.Unlock()
+		cancel() // the others: their errors come after this one and are not kept
+	}
+	next := make(chan snapshot.Blob)
+	var wg sync.WaitGroup
+	for range min(blobUploads, len(blobs)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for b := range next {
+				if ctx.Err() != nil {
+					continue // stopped: what is left is not sent
+				}
+				if err := s.ensureAccount(token, account); err != nil {
+					fail(err)
+					continue
+				}
+				if err := s.cfg.Client.UploadBlob(ctx, token, b.SHA256, b.SourcePath); err != nil {
+					fail(err)
+					continue
+				}
+				mu.Lock()
+				done++
+				report()
+				mu.Unlock()
+			}
+		}()
+	}
+feed:
+	for _, b := range blobs {
+		select {
+		case next <- b:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(next)
+	wg.Wait()
+	if first != nil {
+		return first
+	}
+	return parent.Err()
 }
 
 // blobCheckAttempts is how many times checkBlobs asks when the server
@@ -2494,7 +2569,7 @@ func retainedItems(applied, current []model.Item) []model.Item {
 
 func report(f func(Progress), code, msg string, pct int) {
 	if f != nil {
-		f(Progress{code, msg, pct})
+		f(Progress{Code: code, Message: msg, Percent: pct})
 	}
 }
 

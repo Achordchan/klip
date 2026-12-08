@@ -50,11 +50,14 @@ func (d Direction) String() string {
 }
 
 // Progress is reported while a sync runs. Code names the step, Percent says
-// how far it is.
+// how far it is. A step made of many pieces (the blobs to upload) says how
+// many of them are done of how many (Total is 0 for any other step).
 type Progress struct {
 	Code    string
 	Message string
 	Percent int
+	Done    int
+	Total   int
 }
 
 // ManifestInfo is the part of the server's manifest that the decision uses.

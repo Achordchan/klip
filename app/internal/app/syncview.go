@@ -144,7 +144,7 @@ var stageNames = map[string]string{
 	"prepare_local":     "准备本地",
 	"backup_snapshot":   "备份本地快照",
 	"export_snapshot":   "导出本地快照",
-	"upload_blobs":      "上传二进制对象",
+	"upload_blobs":      "上传图片和文件",
 	"read_snapshot":     "读取云端快照",
 	"merge_snapshot":    "合并历史",
 	"import_snapshot":   "导入本地快照",
@@ -166,6 +166,10 @@ func (a *App) syncBegin(reason string, manual bool) {
 	a.mu.Lock()
 	a.viewSeq++ // a pause of the one before ends nothing of this
 	a.mu.Unlock()
+	// The status first: the update below has the windows read it.
+	a.mu.Lock()
+	a.status = "同步中…"
+	a.mu.Unlock()
 	a.update(func(v *SyncView) {
 		v.Syncing = true
 		// Whatever the one before left on the bar (it stays up a moment after a
@@ -176,9 +180,6 @@ func (a *App) syncBegin(reason string, manual bool) {
 			v.Text, v.Percent = "准备中", 5
 		}
 	})
-	a.mu.Lock()
-	a.status = "同步中…"
-	a.mu.Unlock()
 }
 
 func (a *App) syncProgress(p syncer.Progress, reason string, manual bool) {
@@ -189,7 +190,16 @@ func (a *App) syncProgress(p syncer.Progress, reason string, manual bool) {
 	if stage == "" {
 		stage = "同步中"
 	}
+	if p.Total > 0 {
+		// A long step (the pictures to upload) shows how far it is: one
+		// number that did not move for minutes looked like a sync that hung.
+		stage += " " + itoa(p.Done) + "/" + itoa(p.Total)
+	}
 	pct := max(0, min(p.Percent, 100))
+	// The preferences show the status: the step, not only "同步中…".
+	a.mu.Lock()
+	a.status = "同步中：" + stage
+	a.mu.Unlock()
 	a.update(func(v *SyncView) {
 		if manual {
 			v.Text, v.Percent = stage, pct
