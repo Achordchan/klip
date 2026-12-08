@@ -378,8 +378,11 @@ func TestPasswordDialogs(t *testing.T) {
 		t.Fatalf("dialog not closed: %q", r.tt.Texts())
 	}
 
-	// Signed in: the other dialog.
-	r.typeInto("邮箱地址", "pw@example.com")
+	// Signed in: the other dialog. The address field is the one the forgot
+	// dialog filled in (it is the same field), so what it holds goes first.
+	r.click("邮箱地址")
+	r.tt.Key(ui.Cmd, ui.KeyA)
+	r.tt.Type("pw@example.com")
 	r.typeInto("密码输入", "password1")
 	r.click("注册")
 	r.settle()
