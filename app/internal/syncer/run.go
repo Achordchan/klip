@@ -73,20 +73,20 @@ func (s *Syncer) run(ctx context.Context, progress func(Progress), reason string
 		return RunResult{}, err
 	}
 	localItems := s.cfg.History.Items()
-	d := s.DecideItems(manifest, localItems)
+	_ = s.rememberItems(strings.TrimSpace(model.Str(s.settings().SyncLastLocalFingerprint)), "", "")
+	d, err := s.firstSync(ctx, s.DecideItems(manifest, localItems), localItems, account)
 	res := RunResult{Decision: d}
+	if err != nil {
+		return res, err
+	}
 
 	switch d.Direction {
 	case None:
 		if s.accountChanged(account) {
 			return res, ErrSessionChanged
 		}
-		// timestamp_fallback is a no-op on two histories that differ: do not
-		// record them as synchronized, or the next run believes they match.
-		if d.Reason != "timestamp_fallback" {
-			if err := s.PersistSyncState(d.LocalFingerprint, d.Manifest, account); err != nil {
-				return res, err
-			}
+		if err := s.PersistSyncState(d.LocalFingerprint, d.Manifest, account); err != nil {
+			return res, err
 		}
 
 	case Download:
@@ -154,7 +154,13 @@ func (s *Syncer) run(ctx context.Context, progress func(Progress), reason string
 	if s.accountChanged(account) {
 		return res, ErrSessionChanged
 	}
+	s.ForgetFirstSync() // done
+	// In this order: while the binding is not written, the mark still says
+	// that the history may be another account's.
 	if err := s.bindAccount(account); err != nil {
+		return res, err
+	}
+	if err := os.Remove(s.otherAccountFile()); err != nil && !os.IsNotExist(err) {
 		return res, err
 	}
 	return res, nil
@@ -191,7 +197,16 @@ func (s *Syncer) UploadAfterLocalMutation(ctx context.Context) (*syncclient.Uplo
 	if err != nil {
 		return nil, err
 	}
+	// An upload whose answer was lost may be part of what is there: known
+	// before a merge counts the changes of both sides.
+	if err := s.recoverUploadIntent(manifest, account); err != nil {
+		return nil, err
+	}
 	st := s.settings()
+	if s.cfg.AskFirstSync && !hasCheckpoint(st) && (manifest.UpdatedAt != nil || s.ofOtherAccount(account)) {
+		// The first sync, and the choice that may go before it, come first.
+		return nil, &ChoiceError{Account: account, CloudAt: manifest.UpdatedAt}
+	}
 	if (manifest.Version != "" || manifest.UpdatedAt != nil) && !sameRemoteSnapshot(model.Str(st.SyncLastRemoteVersion), manifest.Version, model.Str(st.SyncLastRemoteSha256), manifest.SnapshotSHA256) {
 		if err := s.mergeAndApply(ctx, manifest, s.Fingerprint(), nil, "local_mutation", account); err != nil {
 			return nil, err

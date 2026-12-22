@@ -124,9 +124,10 @@ func parseInt(s string) (int64, error) {
 	return n, err
 }
 
-// Decide is DecideDirectionWithState. localLatest is the newest capture time
-// in the history, nil when it is empty.
-func Decide(manifest ManifestInfo, localFingerprint string, localCount int, localLatest *time.Time, s model.Settings) Decision {
+// Decide says what a sync has to do. It is DecideDirectionWithState of the C#
+// client but for two histories that both changed: that one let the newer
+// replace the other, this one merges them.
+func Decide(manifest ManifestInfo, localFingerprint string, localCount int, s model.Settings) Decision {
 	if manifest.UpdatedAt == nil {
 		dir := None
 		if localCount > 0 {
@@ -163,7 +164,10 @@ func Decide(manifest ManifestInfo, localFingerprint string, localCount int, loca
 		return Decision{Download, localFingerprint, manifest, "first_sync_remote_exists"}
 	}
 
-	return Decision{decideByTimestamp(localLatest, manifest.UpdatedAt), localFingerprint, manifest, "timestamp_fallback"}
+	// Both sides changed since they last agreed (two devices in use, or a while
+	// signed out): neither may replace the other. That holds for an emptied
+	// history too: a download would bring back what went here.
+	return Decision{Merge, localFingerprint, manifest, "both_changed_merge"}
 }
 
 func sameRemoteSnapshot(lastVersion, remoteVersion, lastSha, remoteSha string) bool {
@@ -193,24 +197,4 @@ func isRemoteRollback(lastUpdatedAtText string, remoteUpdatedAt *time.Time) bool
 		return false
 	}
 	return remoteUpdatedAt.UTC().Before(last.UTC().Add(-2 * time.Second))
-}
-
-func decideByTimestamp(localLatest, remoteUpdatedAt *time.Time) Direction {
-	if remoteUpdatedAt == nil {
-		if localLatest == nil {
-			return None
-		}
-		return Upload
-	}
-	if localLatest == nil {
-		return Download
-	}
-	diff := localLatest.UTC().Sub(remoteUpdatedAt.UTC())
-	if diff <= 2*time.Second && diff >= -2*time.Second {
-		return None
-	}
-	if diff > 0 {
-		return Upload
-	}
-	return Download
 }

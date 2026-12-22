@@ -105,7 +105,7 @@ func (a *Auto) perform(ctx context.Context, reason string, manual bool) {
 		a.Begin(reason, manual)
 	}
 	err := a.Run(ctx, reason, manual)
-	if err == nil && !manual {
+	if err == nil && (!manual || reason == ReasonFirstChoice) {
 		a.initialDone.Store(true)
 	}
 	if a.Done != nil {

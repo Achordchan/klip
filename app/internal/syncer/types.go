@@ -29,6 +29,12 @@ var (
 	// ErrRestoreSuperseded says another sync ran between a restore and the
 	// recording of its state: that sync's state is newer, and is kept.
 	ErrRestoreSuperseded = errors.New("sync ran after the restore")
+	// ErrCloudGone says the cloud's history, which the user chose to use, is
+	// no longer there. Nothing was changed.
+	ErrCloudGone = errors.New("the chosen cloud history is gone")
+	// ErrLocalGone says the local history, which the user chose to put in the
+	// cloud's place, is empty by now. Nothing was changed.
+	ErrLocalGone = errors.New("the chosen local history is gone")
 	// ErrNoFlush says a download or a merge was asked of a Syncer that
 	// cannot save the history: it would record as saved a history that is
 	// not, and delete the files the saved one still names.
@@ -71,8 +77,9 @@ type ManifestInfo struct {
 
 // Decision says what to do and why. Reason is one of remote_missing,
 // first_sync_merge, first_sync_remote_exists, remote_rolled_back,
-// state_matched, local_changed_only, remote_changed_only and
-// timestamp_fallback.
+// state_matched, local_changed_only, remote_changed_only,
+// both_changed_merge, and, after the user's choice
+// (ChooseFirstSync), first_sync_use_cloud and first_sync_use_local.
 type Decision struct {
 	Direction        Direction
 	LocalFingerprint string
@@ -172,6 +179,13 @@ type Config struct {
 	// Uploaded is called after an upload went through (or was found not to be
 	// needed), with the items the server now has. It may be nil.
 	Uploaded func(items []model.Item)
+	// BeforeUpload is called with the items that are about to be uploaded, to
+	// get ready what goes with them (the icons of their programs). It may be
+	// nil.
+	BeforeUpload func(items []model.Item)
+	// AskFirstSync has the first sync with an account end with a ChoiceError
+	// when both sides have a history; without it the two are merged.
+	AskFirstSync bool
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 }

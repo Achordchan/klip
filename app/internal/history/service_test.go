@@ -565,3 +565,32 @@ func TestSyncRemovalForgetsTheThumbnailOfAPictureAlreadyGone(t *testing.T) {
 		t.Fatalf("the thumbnail of a picture already gone stayed: %v", m)
 	}
 }
+
+// An item says where it was copied last, and by which program there.
+func TestCopyingAgainMovesTheSource(t *testing.T) {
+	r := newRig(t)
+	there := r.text("one", "h1")
+	there.SourceDevice, there.SourceOS = "PC", "windows"
+	there.SourceAppName, there.SourceAppPath = model.Ptr("notepad"), model.Ptr(`C:\notepad.exe`)
+	r.svc.Add(there)
+	here := r.text("one", "h1")
+	here.SourceDevice, here.SourceOS = "Mac", "darwin"
+	r.svc.Add(here) // by a program that is not known
+	if it := r.svc.Items()[0]; it.SourceDevice != "Mac" || it.SourceOS != "darwin" || it.SourceAppName != nil || it.SourceAppPath != nil {
+		t.Fatalf("%+v", it)
+	}
+	here = r.text("one", "h1")
+	here.SourceDevice, here.SourceOS, here.SourceAppName = "Mac", "darwin", model.Ptr("Notes")
+	r.svc.Add(here)
+	if it := r.svc.Items()[0]; model.Str(it.SourceAppName) != "Notes" || it.CopyCount != 3 {
+		t.Fatalf("%+v", it)
+	}
+
+	r.svc.Add(r.text("old", "h2")) // of an older version
+	again := r.text("old", "h2")
+	again.SourceDevice, again.SourceOS = "Mac", "darwin"
+	r.svc.Add(again)
+	if it := r.svc.Items()[0]; it.SourceDevice != "Mac" {
+		t.Fatalf("%+v", it)
+	}
+}

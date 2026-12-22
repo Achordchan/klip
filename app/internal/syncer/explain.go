@@ -34,6 +34,13 @@ func Explain(err error, where Where) string {
 		}
 		return "登录已失效，请重新登录"
 	}
+	if errors.Is(err, ErrCloudGone) {
+		return "云端记录已经不在了，本机记录没有改动，请重新同步"
+	}
+
+	if errors.Is(err, ErrLocalGone) {
+		return "本机已经没有记录，没有替换云端。再次同步会下载云端记录"
+	}
 
 	var api *syncclient.APIError
 	if errors.As(err, &api) {

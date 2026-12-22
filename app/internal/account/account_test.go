@@ -222,9 +222,17 @@ func TestEnsureAccessToken(t *testing.T) {
 		t.Fatal("expiry not renewed")
 	}
 
-	// A token that looks valid but the server refuses: signed out, the
-	// address kept.
+	// A token that looks valid but the server refuses is renewed: the login
+	// itself is still good.
 	_ = m.Update(func(st *model.Settings) { st.AuthAccessToken = model.Ptr("not-a-token") })
+	if tok, err := s.EnsureAccessToken(ctx); err != nil || tok == "" || tok == "not-a-token" {
+		t.Fatalf("refused access token: %q %v", tok, err)
+	}
+
+	// The server refuses both: signed out, the address kept.
+	_ = m.Update(func(st *model.Settings) {
+		st.AuthAccessToken, st.AuthRefreshToken = model.Ptr("not-a-token"), model.Ptr("not-one-either")
+	})
 	if tok, err := s.EnsureAccessToken(ctx); tok != "" || err != nil {
 		t.Fatalf("refused token: %q %v", tok, err)
 	}

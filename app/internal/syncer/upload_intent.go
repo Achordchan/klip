@@ -12,6 +12,10 @@ import (
 type uploadIntent struct {
 	Account, Fingerprint, SHA string
 	Baseline                  *syncBaseline
+	// Items are those of Fingerprint: after a restart the history may have
+	// changed. None (an intent of an older version) is not the same as an
+	// empty history.
+	Items map[string]lastItem
 }
 
 func (s *Syncer) uploadIntentPath() string {
@@ -70,13 +74,37 @@ func (s *Syncer) recoverUploadIntent(m ManifestInfo, account string) error {
 		return os.Remove(s.uploadIntentPath())
 	}
 	if strings.EqualFold(v.SHA, m.SnapshotSHA256) && v.SHA != "" {
+		if v.Items != nil {
+			s.noteItems(lastItems{Fingerprint: v.Fingerprint, Items: v.Items})
+		}
 		if err = s.PersistSyncState(v.Fingerprint, m, account); err != nil {
 			return err
 		}
 	}
 	if !strings.EqualFold(v.SHA, m.SnapshotSHA256) && (v.Baseline == nil || !sameRemoteSnapshot(v.Baseline.Version, m.Version, v.Baseline.SHA256, m.SnapshotSHA256)) {
+		arrived, err := s.uploadUnsure(s.settings(), v)
+		if err != nil {
+			return err
+		}
+		if !arrived && s.firstChoiceFor(account) == FirstSyncUseLocal {
+			// It is not known whether the local history has replaced the
+			// server's. If that is still there it has not, and is tried again.
+			// Else what is there now may have come after it: it is not
+			// replaced on the old answer, the question is asked again.
+			if !s.stillReplaces(m.SnapshotSHA256) {
+				s.ForgetFirstSync()
+			}
+			if !hasCheckpoint(s.settings()) {
+				return os.Remove(s.uploadIntentPath())
+			}
+		}
 		if err := s.PersistSyncState(pendingUploadFingerprint, ManifestInfo{Version: v.SHA, SnapshotSHA256: v.SHA}, account); err != nil {
 			return err
+		}
+		if arrived {
+			// The choice of the first sync is carried out with it: what the
+			// other devices have uploaded since is merged, not replaced.
+			s.ForgetFirstSync()
 		}
 	}
 	return os.Remove(s.uploadIntentPath())

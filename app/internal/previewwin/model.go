@@ -29,6 +29,8 @@ type Model struct {
 	// MetaLine is Meta, worked out off the UI thread: it reads the files,
 	// which may be on a network share that answers slowly or not at all.
 	MetaLine string
+	// Device is the DeviceLabel of the item, "" for none.
+	Device string
 	// Open opens the original of an image.
 	Open func(path string)
 	// Reveal selects the stored image in the native file manager.
@@ -278,9 +280,11 @@ var (
 	action   = s.Of(s.Padding(4, 10), s.Radius(8), s.BorderWidth(1), s.BorderColor(look.Colors.Divider),
 		s.Background(look.Colors.Control), s.Hover(s.Background(look.Colors.Hover)), s.Pressed(s.Background(look.Colors.Pressed)))
 	actionText = s.Of(s.FontSize(look.FontCaption), s.TextColor(look.Colors.Text), s.SingleLine(true))
-	fileLine   = s.Of(s.Width(s.Fill), s.Height(fileRowH), s.Gap(6), s.Align(s.Center))
-	fileName   = s.Of(s.FontSize(12), s.TextColor(look.Colors.Text), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0))
-	fileDir    = s.Of(s.FontSize(11), s.TextColor(look.Colors.Muted), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
+	deviceChip = s.Of(s.Padding(1, 7), s.Radius(9), s.BorderWidth(1), s.BorderColor(look.Colors.Border),
+		s.Background(look.Colors.Control), s.Align(s.Center), s.MaxWidth(200), s.MinWidth(0))
+	fileLine = s.Of(s.Width(s.Fill), s.Height(fileRowH), s.Gap(6), s.Align(s.Center))
+	fileName = s.Of(s.FontSize(12), s.TextColor(look.Colors.Text), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0))
+	fileDir  = s.Of(s.FontSize(11), s.TextColor(look.Colors.Muted), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
 )
 
 // hover follows the pointer over the window, and tells Left when it leaves.
@@ -332,11 +336,11 @@ func (m *Model) body() {
 				}
 			})
 		}
-		if src := m.Source(); src != "" || model.Str(it.SourceAppPath) != "" {
+		if src := m.Source(); src != "" || model.Str(it.SourceAppPath) != "" || m.Device != "" {
 			if src == "" {
 				src = "(未知来源)"
 			}
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 				icon := m.iconSignal()
 				ui.Show(func() bool { return icon.Get() != nil }, func() {
 					ui.Image(func() ui.ImageSource {
@@ -346,7 +350,12 @@ func (m *Model) body() {
 						return nil
 					}).Fit(ui.Cover).Style(s.Width(18), s.Height(18))
 				})
-				ui.Text(src).Style(small).Selectable()
+				ui.Text(src).Style(small, s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0)).Selectable()
+				if m.Device != "" {
+					ui.Row().Label("来源设备").Style(deviceChip).Children(func() {
+						ui.Text(m.Device).Style(small, s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0))
+					})
+				}
 			})
 		}
 		ui.Text(m.MetaLine).Style(small).Selectable()

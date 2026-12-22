@@ -3,7 +3,7 @@
 import type { Env, TierPolicies, TierPolicy } from "./env";
 import { DEFAULT_TIERS, getTierPolicy, normalizeTierName, tierKey } from "./env";
 import { passwordHashSupported } from "./crypto";
-import { DAY_MS, PASSWORD_CODE_DIGITS, PASSWORD_CODE_MAX_ATTEMPTS, PASSWORD_CODE_RESEND_COOLDOWN_SECONDS, PASSWORD_CODE_TTL_MINUTES, newId, normalizeEmail, nowIso, parseUtc, sha256Hex } from "./util";
+import { DAY_MS, PASSWORD_CODE_DIGITS, PASSWORD_CODE_MAX_ATTEMPTS, PASSWORD_CODE_RESEND_COOLDOWN_SECONDS, PASSWORD_CODE_TTL_MINUTES, REFRESH_GRACE_DAYS, newId, normalizeEmail, nowIso, parseUtc, sha256Hex } from "./util";
 
 export interface UserRow {
   id: string;
@@ -82,15 +82,30 @@ export async function insertRefreshTokenIfPassword(env: Env, tokenHash: string, 
  * 用旧的刷新令牌换一个新的：作废旧的和插入新的在同一个事务里（D1 的 batch），
  * 插入只在作废真的改到一行时生效。所以改密码时的“全部作废”不可能夹在两步中间，
  * 也不会让一个已被作废的令牌换出新令牌。返回令牌所属的用户；旧令牌无效时返回 null。
+ *
+ * 客户端可能没收到换来的新令牌（断网、休眠、退出），手里只剩旧的。所以换过的旧令牌在
+ * REFRESH_GRACE_DAYS 天内还能再换，只要换出来的令牌一个都没用过；其中一个一用，
+ * 就说明客户端收到了，它的兄弟令牌一起作废，旧令牌也不能再换。
+ * 再换时不作废先前换出的令牌：迟到的重复请求不能让客户端手里那个失效。
+ * 改密码会把换出来的令牌也作废，旧令牌随之不能再换。
  */
 export async function rotateRefreshToken(env: Env, oldHash: string, newHash: string, expiresAt: string): Promise<{ id: string; email: string } | null> {
   const now = nowIso();
-  const [, , owner] = await env.DB.batch([
-    env.DB.prepare("UPDATE refresh_tokens SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL AND expires_at > ?").bind(now, oldHash, now),
+  const graceStart = new Date(Date.now() - REFRESH_GRACE_DAYS * DAY_MS).toISOString();
+  const [, , , owner] = await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO refresh_tokens (token_hash,user_id,expires_at,created_at,revoked_at) " +
-        "SELECT ?, r.user_id, ?, ?, NULL FROM refresh_tokens r JOIN users u ON u.id = r.user_id WHERE r.token_hash=? AND changes() = 1",
+      "UPDATE refresh_tokens SET revoked_at=COALESCE(revoked_at, ?) WHERE token_hash=? AND expires_at > ? AND (revoked_at IS NULL OR (revoked_at > ? " +
+        "AND EXISTS (SELECT 1 FROM refresh_tokens c WHERE c.parent_hash = refresh_tokens.token_hash) " +
+        "AND NOT EXISTS (SELECT 1 FROM refresh_tokens c WHERE c.parent_hash = refresh_tokens.token_hash AND c.revoked_at IS NOT NULL)))",
+    ).bind(now, oldHash, now, graceStart),
+    env.DB.prepare(
+      "INSERT INTO refresh_tokens (token_hash,user_id,expires_at,created_at,revoked_at,parent_hash) " +
+        "SELECT ?, r.user_id, ?, ?, NULL, r.token_hash FROM refresh_tokens r JOIN users u ON u.id = r.user_id WHERE r.token_hash=? AND changes() = 1",
     ).bind(newHash, expiresAt, now, oldHash),
+    env.DB.prepare(
+      "UPDATE refresh_tokens SET revoked_at=? WHERE revoked_at IS NULL AND parent_hash = (SELECT parent_hash FROM refresh_tokens WHERE token_hash=?) " +
+        "AND EXISTS (SELECT 1 FROM refresh_tokens WHERE token_hash=?)",
+    ).bind(now, oldHash, newHash),
     env.DB.prepare("SELECT u.id, u.email FROM refresh_tokens r JOIN users u ON u.id = r.user_id WHERE r.token_hash=?").bind(newHash),
   ]);
   return (owner.results[0] as { id: string; email: string } | undefined) ?? null;

@@ -141,37 +141,30 @@ func TestDecide(t *testing.T) {
 		manifest ManifestInfo
 		fp       string
 		count    int
-		latest   string
 		settings model.Settings
 		dir      Direction
 		reason   string
 	}{
-		{"no snapshot, empty history", remote("", "", ""), "fp", 0, "", settingsWith("", "", "", ""), None, "remote_missing"},
-		{"no snapshot, some history", remote("", "", ""), "fp", 3, T0, settingsWith("", "", "", ""), Upload, "remote_missing"},
-		{"first sync, both have data", remote("v1", T0, "a"), "fp", 3, T0, settingsWith("", "", "", ""), Merge, "first_sync_merge"},
-		{"first sync, nothing local", remote("v1", T0, "a"), "fp", 0, "", settingsWith("", "", "", ""), Download, "first_sync_remote_exists"},
+		{"no snapshot, empty history", remote("", "", ""), "fp", 0, settingsWith("", "", "", ""), None, "remote_missing"},
+		{"no snapshot, some history", remote("", "", ""), "fp", 3, settingsWith("", "", "", ""), Upload, "remote_missing"},
+		{"first sync, both have data", remote("v1", T0, "a"), "fp", 3, settingsWith("", "", "", ""), Merge, "first_sync_merge"},
+		{"first sync, nothing local", remote("v1", T0, "a"), "fp", 0, settingsWith("", "", "", ""), Download, "first_sync_remote_exists"},
 		// Having a fingerprint without a version is also "first sync".
-		{"fingerprint but no version", remote("v1", T0, "a"), "fp", 3, T0, settingsWith("fp", "", "", ""), Merge, "first_sync_merge"},
-		{"all as last time", remote("v1", T0, "a"), "fp", 3, T0, settingsWith("fp", "v1", T0, "a"), None, "state_matched"},
-		{"sha case does not matter", remote("v1", T0, "ABC"), "fp", 3, T0, settingsWith("fp", "v1", T0, "abc"), None, "state_matched"},
-		{"a missing sha counts as the same", remote("v1", T0, ""), "fp", 3, T0, settingsWith("fp", "v1", T0, "abc"), None, "state_matched"},
-		{"local changed", remote("v1", T0, "a"), "fp2", 3, T0, settingsWith("fp", "v1", T0, "a"), Upload, "local_changed_only"},
-		{"remote changed (version)", remote("v2", "2026-05-30T13:00:00+00:00", "b"), "fp", 3, T0, settingsWith("fp", "v1", T0, "a"), Download, "remote_changed_only"},
-		{"remote changed (same version, other sha)", remote("v1", T0, "b"), "fp", 3, T0, settingsWith("fp", "v1", T0, "a"), Download, "remote_changed_only"},
-		{"remote rolled back", remote("v0", "2026-05-30T11:00:00+00:00", "z"), "fp", 3, T0, settingsWith("fp", "v1", T0, "a"), Download, "remote_rolled_back"},
-		{"a clock step under 2 s is no rollback", remote("v1", "2026-05-30T11:59:58.5+00:00", "a"), "fp", 3, T0, settingsWith("fp", "v1", T0, "a"), None, "state_matched"},
-		// Both sides changed: the newer capture wins, by more than 2 s.
-		{"both changed, local newer", remote("v2", "2026-05-30T13:00:00+00:00", "b"), "fp2", 3, "2026-05-30T14:00:00+00:00", settingsWith("fp", "v1", "2026-05-30T12:00:00+00:00", "a"), Upload, "timestamp_fallback"},
-		{"both changed, remote newer", remote("v2", "2026-05-30T15:00:00+00:00", "b"), "fp2", 3, "2026-05-30T14:00:00+00:00", settingsWith("fp", "v1", "2026-05-30T12:00:00+00:00", "a"), Download, "timestamp_fallback"},
-		{"both changed, within 2 s", remote("v2", "2026-05-30T14:00:01+00:00", "b"), "fp2", 3, "2026-05-30T14:00:00+00:00", settingsWith("fp", "v1", "2026-05-30T12:00:00+00:00", "a"), None, "timestamp_fallback"},
-		{"both changed, local empty", remote("v2", "2026-05-30T15:00:00+00:00", "b"), "fp2", 0, "", settingsWith("fp", "v1", "2026-05-30T12:00:00+00:00", "a"), Download, "timestamp_fallback"},
+		{"fingerprint but no version", remote("v1", T0, "a"), "fp", 3, settingsWith("fp", "", "", ""), Merge, "first_sync_merge"},
+		{"all as last time", remote("v1", T0, "a"), "fp", 3, settingsWith("fp", "v1", T0, "a"), None, "state_matched"},
+		{"sha case does not matter", remote("v1", T0, "ABC"), "fp", 3, settingsWith("fp", "v1", T0, "abc"), None, "state_matched"},
+		{"a missing sha counts as the same", remote("v1", T0, ""), "fp", 3, settingsWith("fp", "v1", T0, "abc"), None, "state_matched"},
+		{"local changed", remote("v1", T0, "a"), "fp2", 3, settingsWith("fp", "v1", T0, "a"), Upload, "local_changed_only"},
+		{"remote changed (version)", remote("v2", "2026-05-30T13:00:00+00:00", "b"), "fp", 3, settingsWith("fp", "v1", T0, "a"), Download, "remote_changed_only"},
+		{"remote changed (same version, other sha)", remote("v1", T0, "b"), "fp", 3, settingsWith("fp", "v1", T0, "a"), Download, "remote_changed_only"},
+		{"remote rolled back", remote("v0", "2026-05-30T11:00:00+00:00", "z"), "fp", 3, settingsWith("fp", "v1", T0, "a"), Download, "remote_rolled_back"},
+		{"a clock step under 2 s is no rollback", remote("v1", "2026-05-30T11:59:58.5+00:00", "a"), "fp", 3, settingsWith("fp", "v1", T0, "a"), None, "state_matched"},
+		// Both sides changed: neither replaces the other, whichever is newer.
+		{"both changed", remote("v2", "2026-05-30T13:00:00+00:00", "b"), "fp2", 3, settingsWith("fp", "v1", "2026-05-30T12:00:00+00:00", "a"), Merge, "both_changed_merge"},
+		{"both changed, local empty", remote("v2", "2026-05-30T15:00:00+00:00", "b"), "fp2", 0, settingsWith("fp", "v1", "2026-05-30T12:00:00+00:00", "a"), Merge, "both_changed_merge"},
 	}
 	for _, c := range cases {
-		var latest *time.Time
-		if c.latest != "" {
-			latest = tp(t, c.latest)
-		}
-		d := Decide(c.manifest, c.fp, c.count, latest, c.settings)
+		d := Decide(c.manifest, c.fp, c.count, c.settings)
 		if d.Direction != c.dir || d.Reason != c.reason {
 			t.Errorf("%s: %v/%s, want %v/%s", c.name, d.Direction, d.Reason, c.dir, c.reason)
 		}

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"klip/internal/account"
+	"klip/internal/appicon"
 	"klip/internal/autostart"
 	"klip/internal/capture"
 	"klip/internal/history"
@@ -68,6 +69,15 @@ type Config struct {
 	// Changed is called, from any goroutine, when something the windows show
 	// changed (the sync status; history changes are seen through the history).
 	Changed func()
+	// ChooseSync asks the user how the first sync with an account should treat
+	// two histories, and must not wait for the answer, which is
+	// App.AnswerSync(q, ...). When nil the two are merged unasked.
+	ChooseSync func(q SyncQuestion)
+	// Device is the name of this computer (platform.DeviceName when nil).
+	Device func() string
+	// AppIcon is the icon of a program on this device as a PNG, nil when there
+	// is none; it goes with the items to the other devices. May be nil.
+	AppIcon func(path string) []byte
 	// Toast shows a short message in the main window (may be nil).
 	Toast func(msg string)
 	Logf  func(format string, args ...any)
@@ -128,6 +138,7 @@ type App struct {
 	runEntered  atomic.Bool               // the sync that syncDone is told about did start (Run was entered)
 	pending     pendingDeletes            // what the user deleted here, by account
 	login       atomic.Pointer[loginSeen] // see ownerLearned
+	choice      choiceHold                // the question of the first sync, while it is open
 	failStreak  atomic.Int32              // background syncs that failed in a row since the initial one
 	stopWatch   context.CancelFunc        // ends the event stream of the current account
 }
@@ -165,6 +176,12 @@ func New(cfg Config) (*App, error) {
 	}
 	a.Capture = capture.New(cfg.Layout, a.History, cfg.Clipboard)
 	a.Capture.ForegroundApp = cfg.Foreground
+	if cfg.Device == nil {
+		cfg.Device = platform.DeviceName
+	}
+	a.Capture.Device = cfg.Device
+	go cfg.Device() // asked once, which may take a moment: not at the first copy
+	icons := &appicon.Collector{Layout: cfg.Layout, Icon: cfg.AppIcon, Device: cfg.Device}
 	// The change counter lets Capture tell the change Apply made from a copy
 	// by somebody else; where there is none, the content token does it.
 	seq := cfg.ChangeSeq
@@ -216,6 +233,8 @@ func New(cfg Config) (*App, error) {
 		Client:           syncclient.New(cfg.BaseURL),
 		BaseURL:          cfg.BaseURL,
 		SuppressAutoSync: func(on bool) { a.Auto.Suppress(on) },
+		AskFirstSync:     cfg.ChooseSync != nil,
+		BeforeUpload:     func(items []model.Item) { icons.Collect(items, 2*time.Second) },
 		// What the syncer asks and tells of the deletions is about the account
 		// the work running was started for (runOwner), whatever is signed in by
 		// the time it asks: an upload made for A tells of A's server.
@@ -234,8 +253,9 @@ func New(cfg Config) (*App, error) {
 			}
 		},
 	})
+	a.Syncer.AdoptCheckpoint()
 	a.Auto = syncer.NewAuto(a.Syncer, a.syncDone)
-	a.Auto.CanSync = func() bool { return a.Syncer.CanAutoSync() && !a.subscriptionPaused() }
+	a.Auto.CanSync = func() bool { return a.Syncer.CanAutoSync() && !a.subscriptionPaused() && !a.choice.held() }
 	// Every sync is counted while it runs, so that Stop can wait for them (they
 	// start their own goroutines inside Auto).
 	a.Auto.Begin = a.syncBegin
@@ -277,6 +297,9 @@ func New(cfg Config) (*App, error) {
 		}
 
 		if err := a.pending.Ready(); err != nil {
+			return err
+		}
+		if err := a.Syncer.ReleaseAccount(); err != nil {
 			return err
 		}
 		err := run(ctx, reason, manual)
@@ -810,6 +833,9 @@ func (a *App) SyncNow() {
 	if a.subscriptionPaused() {
 		return
 	}
+	if !a.choice.resume() {
+		return // the question is on the screen
+	}
 	// The status and the bar are set when the run starts (Auto.Begin): a request
 	// that is turned away because one is still unwinding changes nothing.
 	a.Auto.Trigger(a.acct(), "manual", true)
@@ -844,6 +870,7 @@ func (a *App) endAccountWork() {
 // none) is stored: the work of the account that is signed in now may start.
 func (a *App) beginAccountWork() {
 	a.login.Store(&loginSeen{owner: a.owner(), gen: a.acctGen.Load()})
+	a.choice.begin(a.acctGen.Load(), a.Syncer.ForgetFirstSync)
 	a.mu.Lock()
 	if a.started {
 		a.acctCtx, a.acctCancel = context.WithCancel(a.ctx)
@@ -927,6 +954,9 @@ func (a *App) syncDone(reason string, manual bool, err error) {
 		a.endPausedRun()
 		return
 	}
+	if a.askChoice(err) {
+		return
+	}
 	a.syncMu.Lock()
 	changed, remote := a.changedDuringSync.Load(), a.remoteDuringSync.Load()
 	if err == nil {
@@ -982,7 +1012,7 @@ func (a *App) syncDone(reason string, manual bool, err error) {
 			}
 		})
 	}
-	if err == nil && !manual && current {
+	if err == nil && (!manual || reason == syncer.ReasonFirstChoice) && current {
 		a.initialOK.Store(true)
 	}
 	if a.loginWanted.Load() {

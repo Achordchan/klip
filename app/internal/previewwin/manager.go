@@ -15,6 +15,8 @@ import (
 type Manager struct {
 	// IconOf gives the icon of a program (may be nil).
 	IconOf func(path string) *ui.Bitmap
+	// Here is the computer this is (may be nil: items say nothing of theirs).
+	Here func() Here
 	// Left is called when the pointer leaves the window.
 	Left func()
 	// Quitting says the program is quitting: the window then lets itself be
@@ -158,11 +160,15 @@ func (mg *Manager) present(it model.Item, bm *ui.Bitmap, pw, ph int, meta string
 		m := mg.model
 		path := strings.TrimSpace(model.Str(it.SourceAppPath))
 		icon := mg.icons[path]
+		device := ""
+		if mg.Here != nil {
+			device = DeviceLabel(it, mg.Here())
+		}
 		// The fields are the window's: they change on its thread (Update),
 		// or before the window is made.
 		show := func() {
 			m.Item, m.Bitmap, m.Width, m.Height = it, bm, pw, ph
-			m.MetaLine = meta
+			m.MetaLine, m.Device = meta, device
 			m.SetIcon(icon)
 			m.Refresh()
 		}

@@ -102,6 +102,12 @@ type Item struct {
 	ContentHash          *string  `json:"ContentHash"`
 	SourceAppName        *string  `json:"SourceAppName"`
 	SourceAppPath        *string  `json:"SourceAppPath"`
+	// SourceDevice is the name of the computer the item was copied on and
+	// SourceOS its system (runtime.GOOS); "" for items of older versions, and
+	// of the C# client, which know neither. Fingerprint leaves them out, or
+	// the versions would not agree on it.
+	SourceDevice string `json:"SourceDevice,omitempty"`
+	SourceOS     string `json:"SourceOS,omitempty"`
 }
 
 // UnmarshalJSON gives CopyCount the default the C# record gives a missing

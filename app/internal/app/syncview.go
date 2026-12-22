@@ -359,7 +359,7 @@ func (a *App) remove(pick func(items []model.Item) []model.Item) {
 				return
 			}
 			// The upload, once through, tells the deletions it took (Uploaded).
-			if a.subscriptionPaused() {
+			if a.subscriptionPaused() || a.choice.held() {
 				return
 			}
 			check := a.subscriptionCheck(owner)
@@ -385,6 +385,10 @@ func (a *App) remove(pick func(items []model.Item) []model.Item) {
 				if errors.Is(err, syncer.ErrSubscriptionExpired) {
 					a.SubscriptionChanged(upload, false)
 					return
+				}
+				var ask *syncer.ChoiceError
+				if errors.As(err, &ask) {
+					return // the sync below asks
 				}
 				a.cfg.Logf("upload after change: %v", err)
 				a.retryLater()

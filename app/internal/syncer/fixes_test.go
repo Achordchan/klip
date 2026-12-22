@@ -307,11 +307,11 @@ func TestPreMergeBackupNamesAreUnique(t *testing.T) {
 	now := time.Date(2026, 5, 30, 12, 0, 0, 500_000_000, time.UTC)
 	syn := New(Config{Flush: func(context.Context) error { return nil }, Layout: paths.Layout{Root: t.TempDir()}, Now: func() time.Time { return now }})
 
-	first, err := syn.preMergeBackupPath()
+	first, err := syn.backupPath("pre-merge")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := syn.preMergeBackupPath()
+	second, err := syn.backupPath("pre-merge")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2009,12 +2009,12 @@ func TestDecideRecognizesADownloadHashMarker(t *testing.T) {
 	s.SyncLastRemoteSha256 = &sha
 	s.SyncLastRemoteUpdatedAt = model.Ptr("2026-05-30T12:00:00.0000000+00:00")
 
-	d := Decide(manifest, "new-fp", 2, tp(t, "2026-05-30T13:00:00+00:00"), s)
+	d := Decide(manifest, "new-fp", 2, s)
 	if d.Direction != Upload || d.Reason != "local_changed_only" {
 		t.Errorf("marker with a local change: %+v", d)
 	}
 	s.SyncLastLocalFingerprint = model.Ptr("new-fp")
-	d = Decide(manifest, "new-fp", 2, tp(t, "2026-05-30T13:00:00+00:00"), s)
+	d = Decide(manifest, "new-fp", 2, s)
 	if d.Direction != None || d.Reason != "state_matched" {
 		t.Errorf("marker with the same history: %+v", d)
 	}
@@ -2402,35 +2402,6 @@ func TestPersistSyncStateChecksTheAccountInsideTheUpdate(t *testing.T) {
 	syn.PersistSyncState("fp", ManifestInfo{Version: "v1"}, "account-a")
 	if model.Str(s.SyncLastLocalFingerprint) != "fp" || model.Str(s.SyncLastRemoteVersion) != "v1" {
 		t.Errorf("the current account's state was not written: %+v", s)
-	}
-}
-
-// A no-op timestamp fallback does not record unequal histories as synced.
-func TestRunDoesNotPersistATimestampFallback(t *testing.T) {
-	at := time.Date(2026, 5, 30, 12, 0, 0, 0, time.UTC)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"latest":{"version":"v1","updatedAt":"`+at.Format(time.RFC3339)+`","snapshot":{"sha256":"rsha","size":1}}}`)
-	}))
-	defer srv.Close()
-	s := signedIn(model.DefaultSettings())
-	s.SyncLastLocalFingerprint = model.Ptr("old-fp")
-	s.SyncLastRemoteVersion = model.Ptr("v0")
-	s.SyncLastRemoteSha256 = model.Ptr("old-sha")
-	s.SyncLastRemoteUpdatedAt = model.Ptr(at.Add(-time.Hour).Format(time.RFC3339))
-	h := &unitHistory{items: []model.Item{{ID: "0f8fad5b-d9cb-469f-a165-70867728950e", Kind: model.KindText, CapturedAt: model.Time{Time: at}, Text: model.Ptr("x"), CopyCount: 1}}}
-	syn := unitSyncer(t, srv, s, h)
-	res, err := syn.Run(context.Background(), nil, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Decision.Reason != "timestamp_fallback" || res.Decision.Direction != None {
-		t.Fatalf("decision %+v", res.Decision)
-	}
-	if got := model.Str(s.SyncLastLocalFingerprint); got != "old-fp" {
-		t.Errorf("fingerprint %q: the no-op was recorded as synchronized", got)
-	}
-	if got := model.Str(s.SyncLastRemoteVersion); got != "v0" {
-		t.Errorf("version %q", got)
 	}
 }
 

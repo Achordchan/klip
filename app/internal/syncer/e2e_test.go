@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -70,6 +71,12 @@ func (h *fakeHistory) add(it model.Item) {
 	h.mu.Unlock()
 }
 
+func (h *fakeHistory) drop(text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.items = slices.DeleteFunc(h.items, func(it model.Item) bool { return model.Str(it.Text) == text })
+}
+
 type device struct {
 	t       *testing.T
 	name    string
@@ -79,6 +86,7 @@ type device struct {
 	st      model.Settings
 	flushes int
 	suppr   []bool
+	stuck   bool // the settings cannot be saved
 	s       *syncer.Syncer
 }
 
@@ -89,19 +97,33 @@ func newDevice(t *testing.T, srv *nastest.Server, name string, tok syncclient.To
 	d.st.AuthAccessToken, d.st.AuthRefreshToken = &tok.AccessToken, &tok.RefreshToken
 	d.st.AuthExpiresAtUnixMs = tok.ExpiresAt.UnixMilli()
 	d.st.NasAgentBaseUrl = srv.URL
+	d.start()
+	return d
+}
+
+// start is the start of the program: what it kept in memory is gone.
+func (d *device) start() {
+	url := d.st.NasAgentBaseUrl
 	d.s = syncer.New(syncer.Config{
 		Layout: d.layout,
 		Settings: syncclient.Settings{
-			Get:    d.settings,
-			Update: func(f func(*model.Settings)) error { d.mu.Lock(); f(&d.st); d.mu.Unlock(); return nil },
+			Get: d.settings,
+			Update: func(f func(*model.Settings)) error {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				if d.stuck {
+					return errors.New("the settings cannot be saved")
+				}
+				f(&d.st)
+				return nil
+			},
 		},
 		History:          d.hist,
 		Flush:            func(context.Context) error { d.mu.Lock(); d.flushes++; d.mu.Unlock(); return nil },
-		Client:           syncclient.New(srv.URL),
-		BaseURL:          srv.URL,
+		Client:           syncclient.New(url),
+		BaseURL:          url,
 		SuppressAutoSync: func(on bool) { d.mu.Lock(); d.suppr = append(d.suppr, on); d.mu.Unlock() },
 	})
-	return d
 }
 
 func (d *device) run(ctx context.Context) syncer.RunResult {
@@ -252,23 +274,44 @@ func TestDevicesSyncThroughTheRealServer(t *testing.T) {
 		t.Errorf("B settled: %+v", res.Decision)
 	}
 
-	// ---- both change: the newer capture wins, and the other change is lost.
-	// This is what the C# client does; the test says so, so that a change of
-	// the rule is a decision and not an accident.
+	// ---- both change: neither replaces the other, and what one of them
+	// deleted does not come back from the other.
 	a.hist.add(textItem(guid(5), "epsilon from A", base.Add(20*time.Minute), "h-eps"))
+	a.hist.drop("delta from B")
+	a.mu.Lock()
+	a.st.StartWithWindows = true
+	a.mu.Unlock()
 	if res := a.run(ctx); res.Decision.Reason != "local_changed_only" {
 		t.Fatalf("A uploads epsilon: %+v", res.Decision)
 	}
-	b.hist.add(textItem(guid(6), "zeta from B", time.Now().UTC().Add(time.Minute), "h-zeta")) // newer than the upload
+	b.mu.Lock()
+	b.st.StartWithWindows = false
+	b.mu.Unlock()
+	b.hist.add(textItem(guid(6), "zeta from B", time.Now().UTC().Add(time.Minute), "h-zeta"))
+	limit := b.settings().MaxItems
 	res = b.run(ctx)
-	if res.Decision.Direction != syncer.Upload || res.Decision.Reason != "timestamp_fallback" {
+	if res.Decision.Direction != syncer.Merge || res.Decision.Reason != "both_changed_merge" || res.Uploaded == nil {
 		t.Fatalf("B, both changed: %+v", res.Decision)
+	}
+	if got := strings.Join(b.texts(), "|"); got != "zeta from B|epsilon from A|alpha||gamma 你好" {
+		t.Errorf("B after both changed: %q", got)
+	}
+	if bs := b.settings(); bs.StartWithWindows || bs.MaxItems != limit {
+		t.Errorf("B's own settings: start %v, items %d", bs.StartWithWindows, bs.MaxItems)
+	}
+	for _, it := range b.hist.Items() {
+		if it.CopyCount != 1 {
+			t.Errorf("%q counted %d times: both sides had it already", model.Str(it.Text), it.CopyCount)
+		}
 	}
 	if res := a.run(ctx); res.Decision.Direction != syncer.Download {
 		t.Fatalf("A follows: %+v", res.Decision)
 	}
-	if got := strings.Join(a.texts(), "|"); strings.Contains(got, "epsilon") || !strings.Contains(got, "zeta from B") {
-		t.Errorf("A after the conflict: %q (epsilon was overwritten)", got)
+	if got := strings.Join(a.texts(), "|"); got != strings.Join(b.texts(), "|") {
+		t.Errorf("A and B differ: %q", got)
+	}
+	if !a.settings().StartWithWindows {
+		t.Error("A's start with the system was taken from B")
 	}
 
 	// ---- a device with its own history and no state merges
@@ -285,7 +328,7 @@ func TestDevicesSyncThroughTheRealServer(t *testing.T) {
 		t.Errorf("backups %v", backups)
 	}
 	merged := c.hist.Items()
-	if len(merged) != 6 { // alpha (merged), C's own, and four of the server's five (epsilon was lost above)
+	if len(merged) != 6 { // alpha (merged), C's own, and the server's five (alpha is one of them)
 		var ids []string
 		for _, it := range merged {
 			ids = append(ids, model.Str(it.Text))

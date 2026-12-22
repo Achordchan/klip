@@ -150,7 +150,7 @@ func TestImportFromTheOldServer(t *testing.T) {
 	st := model.DefaultSettings()
 	st.SyncLastLocalFingerprint, st.SyncLastRemoteVersion = &fp, model.Ptr(version)
 	st.SyncLastRemoteSha256, st.SyncLastRemoteUpdatedAt = model.Ptr(hexSHA(snap)), model.Ptr(updatedAt)
-	if d := syncer.Decide(m, fp, len(items), &items[0].CapturedAt.Time, st); d.Direction != syncer.None || d.Reason != "state_matched" {
+	if d := syncer.Decide(m, fp, len(items), st); d.Direction != syncer.None || d.Reason != "state_matched" {
 		t.Fatalf("decision %v %s", d.Direction, d.Reason)
 	}
 	path := filepath.Join(t.TempDir(), "snapshot.sqlite")

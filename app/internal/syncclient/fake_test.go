@@ -391,11 +391,16 @@ func TestWatchBacksOffWhenRefreshFails(t *testing.T) {
 }
 
 func TestSessionRefreshStoresAndSignsOut(t *testing.T) {
-	var fail atomic.Bool
+	var fail, portal atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if portal.Load() {
+			w.WriteHeader(401)
+			io.WriteString(w, `<html>sign in to the network</html>`)
+			return
+		}
 		if fail.Load() {
 			w.WriteHeader(401)
-			io.WriteString(w, `{}`)
+			io.WriteString(w, `{"detail":"Unauthorized"}`)
 			return
 		}
 		io.WriteString(w, `{"accessToken":"new-access","refreshToken":"new-refresh","email":"me@x.com","accessTokenExpiresAt":"2030-01-01T00:00:00+00:00"}`)
@@ -424,6 +429,14 @@ func TestSessionRefreshStoresAndSignsOut(t *testing.T) {
 		model.Str(s.AuthUserEmail) != "me@x.com" || s.AuthExpiresAtUnixMs != 1893456000000 || s.NasAgentBaseUrl != model.OfficialSyncBaseUrl {
 		t.Errorf("renewed: %q %v %+v", tok, err, s)
 	}
+
+	// A 401 that is not the server's (the page of a network that wants a
+	// sign-in) says nothing about the login.
+	portal.Store(true)
+	if ok, err := sess.Refresh(bg); ok || err == nil || model.Str(s.AuthRefreshToken) != "new-refresh" {
+		t.Errorf("behind a portal: %v %v %+v", ok, err, s)
+	}
+	portal.Store(false)
 
 	// The server refuses the refresh token: signed out, email kept.
 	fail.Store(true)
@@ -532,5 +545,26 @@ func TestConcurrentDownloadsOfOneTarget(t *testing.T) {
 	ents, _ := os.ReadDir(filepath.Dir(target))
 	if len(ents) != 1 {
 		t.Fatalf("left behind: %d files", len(ents))
+	}
+}
+
+// Only the server's own words end a session.
+func TestOnlyTheServersRefusalCounts(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{401, `{"detail":"Unauthorized"}`, true},
+		{400, `{"error":"missing refresh token"}`, true},
+		{401, `{"error":"authentication required"}`, false},
+		{401, `{"detail":"proxy sign-in needed"}`, false},
+		{400, `{"error":"bad request"}`, false},
+		{401, `<html></html>`, false},
+		{403, `{"detail":"Unauthorized"}`, false},
+	} {
+		if got := RefreshRejected(&APIError{StatusCode: c.status, Body: c.body}); got != c.want {
+			t.Errorf("%d %s: %v", c.status, c.body, got)
+		}
 	}
 }
