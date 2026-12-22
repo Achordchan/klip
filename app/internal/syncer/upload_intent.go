@@ -82,7 +82,7 @@ func (s *Syncer) recoverUploadIntent(m ManifestInfo, account string) error {
 		}
 	}
 	if !strings.EqualFold(v.SHA, m.SnapshotSHA256) && (v.Baseline == nil || !sameRemoteSnapshot(v.Baseline.Version, m.Version, v.Baseline.SHA256, m.SnapshotSHA256)) {
-		if err := s.uploadUnsure(s.settings(), v.SHA); err != nil {
+		if err := s.uploadUnsure(s.settings(), v); err != nil {
 			return err
 		}
 		if err := s.PersistSyncState(pendingUploadFingerprint, ManifestInfo{Version: v.SHA, SnapshotSHA256: v.SHA}, account); err != nil {

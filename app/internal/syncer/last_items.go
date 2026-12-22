@@ -96,38 +96,49 @@ func (s *Syncer) lastItemsPath() string {
 // rememberItems writes down the history the checkpoint fp is of: the one
 // noted for it, else the current one. A history that is not it is not used:
 // nothing is written, and the file that is there no longer matches the
-// checkpoint. The same goes for a failed write, so it is not an error of the
-// sync.
-func (s *Syncer) rememberItems(fp string) {
+// checkpoint.
+//
+// It comes before the checkpoint, which waits when the write fails: what goes
+// once that is saved (pending-merge.json, upload-intent.json) may be the only
+// other place that tells the items.
+func (s *Syncer) rememberItems(fp string) error {
 	if fp == "" || s.cfg.History == nil || strings.TrimSpace(s.cfg.Layout.Root) == "" {
-		return
+		return nil
 	}
-	if old, ok := s.readLastItems(); ok && old.Fingerprint == fp {
-		return
+	if old, ok, _ := s.readLastItems(); ok && old.Fingerprint == fp {
+		return nil
 	}
 	last, ok := s.notedItems(fp)
 	if !ok {
 		items := s.cfg.History.Items()
 		if Fingerprint(items) != fp {
-			return
+			return nil
 		}
 		last = lastItemsOf(fp, items)
 	}
-	_ = s.writeLastItems(last)
+	return s.writeLastItems(last)
 }
 
 // uploadUnsure keeps the items of the checkpoint in st, which is about to be
-// replaced because the upload of the snapshot sha may have arrived. After an
-// error it must not be: the items would be lost.
-func (s *Syncer) uploadUnsure(st model.Settings, sha string) error {
-	if items, _ := s.agreedItems(st); items == nil {
+// replaced because the upload v may have arrived. After an error it must not
+// be: the items would be lost.
+func (s *Syncer) uploadUnsure(st model.Settings, v uploadIntent) error {
+	last, ok, err := s.readLastItems()
+	if err != nil || !ok {
+		return err
+	}
+	of, known := last.of(st)
+	// The upload is known to have arrived when its own items were written down
+	// for a checkpoint that could not be saved then.
+	arrived := !known && v.Fingerprint != "" && last.Fingerprint == v.Fingerprint
+	if !known && !arrived {
 		return nil
 	}
-	if last, ok := s.readLastItems(); ok {
-		last.Version, last.Unsure = strings.TrimSpace(sha), true
-		return s.writeLastItems(last)
+	if known {
+		last = of
 	}
-	return nil
+	last.Version, last.Unsure = strings.TrimSpace(v.SHA), !arrived
+	return s.writeLastItems(last)
 }
 
 // mergedItems is what was merged from the server, for the record of a merge.
@@ -174,34 +185,44 @@ func (s *Syncer) writeLastItems(last lastItems) error {
 func (s *Syncer) AdoptCheckpoint() {
 	s.workflow.Lock()
 	defer s.workflow.Unlock()
-	s.rememberItems(strings.TrimSpace(model.Str(s.settings().SyncLastLocalFingerprint)))
+	_ = s.rememberItems(strings.TrimSpace(model.Str(s.settings().SyncLastLocalFingerprint)))
 }
 
-func (s *Syncer) readLastItems() (lastItems, bool) {
-	var last lastItems
+// readLastItems says whether there is a file of items (one that is cut or not
+// of this format is none). That it could not be read is an error: it may be
+// there.
+func (s *Syncer) readLastItems() (lastItems, bool, error) {
 	b, err := os.ReadFile(s.lastItemsPath())
-	if err != nil || json.Unmarshal(b, &last) != nil {
-		return lastItems{}, false
+	if os.IsNotExist(err) {
+		return lastItems{}, false, nil
 	}
-	return last, true
+	if err != nil {
+		return lastItems{}, false, err
+	}
+	var last lastItems
+	if json.Unmarshal(b, &last) != nil {
+		return lastItems{}, false, nil
+	}
+	return last, true, nil
 }
 
-// agreedItems is the items of the checkpoint in st, nil when they are not
-// known. counts says that the copies either side has made since are its own:
-// not when an upload may have carried those of this side over (Unsure).
-func (s *Syncer) agreedItems(st model.Settings) (items map[string]lastItem, counts bool) {
-	last, ok := s.agreedOf(st)
-	if !ok {
-		return nil, false
+// agreedOf is the items of the checkpoint in st, and whether they are known.
+// The copies either side has made since are its own unless they are Unsure:
+// an upload may have carried those of this side over.
+func (s *Syncer) agreedOf(st model.Settings) (lastItems, bool, error) {
+	last, ok, err := s.readLastItems()
+	if err != nil || !ok {
+		return lastItems{}, false, err
 	}
-	return last.Items, !last.Unsure
+	last, ok = last.of(st)
+	return last, ok, nil
 }
 
-func (s *Syncer) agreedOf(st model.Settings) (lastItems, bool) {
+// of is last as the items of the checkpoint in st, if it is of that one.
+func (last lastItems) of(st model.Settings) (lastItems, bool) {
 	fp := strings.TrimSpace(model.Str(st.SyncLastLocalFingerprint))
-	last, ok := s.readLastItems()
 	switch {
-	case !ok || fp == "":
+	case fp == "" || last.Items == nil:
 		return lastItems{}, false
 	case last.Fingerprint == fp:
 		last.Unsure, last.First = false, false
@@ -253,15 +274,9 @@ func settleEdits(theirs, ours []model.Item, agreed map[string]lastItem, byConten
 			keys[k] = i
 		}
 	}
-	wasOf := map[string]*lastItem{} // by content; nil when several had it
+	var wasOf map[string]*lastItem
 	if byContent {
-		for _, was := range agreed {
-			if _, twice := wasOf[was.Key]; twice {
-				wasOf[was.Key] = nil
-			} else if was.Key != "" {
-				wasOf[was.Key] = &was
-			}
-		}
+		wasOf = onlyByKey(agreed)
 	}
 	for i := range o {
 		j, ok := ids[strings.ToLower(o[i].ID)]
@@ -295,6 +310,19 @@ func settleEdits(theirs, ours []model.Item, agreed map[string]lastItem, byConten
 		}
 	}
 	return t, o
+}
+
+// onlyByKey is the items by content, nil for one that several have.
+func onlyByKey(items map[string]lastItem) map[string]*lastItem {
+	out := make(map[string]*lastItem, len(items))
+	for _, it := range items {
+		if _, twice := out[it.Key]; twice || it.Key == "" {
+			out[it.Key] = nil
+		} else {
+			out[it.Key] = &it
+		}
+	}
+	return out
 }
 
 // hasCheckpoint says that this device has synced with the account before: a

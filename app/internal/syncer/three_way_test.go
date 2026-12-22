@@ -461,31 +461,9 @@ func TestLostAnswerIsNotCountedTwice(t *testing.T) {
 		a.run(ctx)
 		b.run(ctx)
 
-		to, err := url.Parse(a.settings().NasAgentBaseUrl)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var lost atomic.Int32
-		proxy := httputil.NewSingleHostReverseProxy(to)
-		proxy.ModifyResponse = func(r *http.Response) error {
-			if r.Request.Method != http.MethodGet && strings.Contains(r.Request.URL.Path, "snapshot") && r.StatusCode < 300 {
-				lost.Add(1)
-				return errors.New("lost")
-			}
-			return nil
-		}
-		proxy.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
-		front := httptest.NewServer(proxy)
-		direct := a.settings().NasAgentBaseUrl
-		a.st.NasAgentBaseUrl = front.URL
-		a.start()
 		a.copyAgain("shared", base.Add(time.Minute))
 		a.hist.add(textItem(guid(3), "new from A", base.Add(time.Minute), "h-3"))
-		_, err = a.s.Run(ctx, nil, "test")
-		front.Close()
-		if err == nil || lost.Load() == 0 {
-			t.Fatalf("err %v, lost %d", err, lost.Load())
-		}
+		a.runLosingTheAnswer(ctx)
 
 		b.run(ctx)
 		b.copyAgain("shared", base.Add(2*time.Minute))
@@ -494,8 +472,6 @@ func TestLostAnswerIsNotCountedTwice(t *testing.T) {
 		if b.count("shared") != 3 {
 			t.Fatalf("B counts %d: the lost upload did not arrive", b.count("shared"))
 		}
-		a.st.NasAgentBaseUrl = direct
-		a.start()
 		if mutation {
 			if _, err := a.s.UploadAfterLocalMutation(ctx); err != nil {
 				t.Fatal(err)
@@ -648,6 +624,173 @@ func TestEditsAfterAMergeThatWasNotUploaded(t *testing.T) {
 			}
 		})
 		if d.count("same") != 2 {
+			t.Errorf("%s counts %d", d.name, d.count("same"))
+		}
+	}
+}
+
+// runLosingTheAnswer is a run whose upload arrives, but not the answer to it;
+// the program is started again after it.
+func (d *device) runLosingTheAnswer(ctx context.Context) {
+	d.t.Helper()
+	direct := d.settings().NasAgentBaseUrl
+	to, err := url.Parse(direct)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	var lost atomic.Int32
+	proxy := httputil.NewSingleHostReverseProxy(to)
+	proxy.ModifyResponse = func(r *http.Response) error {
+		if r.Request.Method != http.MethodGet && strings.Contains(r.Request.URL.Path, "snapshot") && r.StatusCode < 300 {
+			lost.Add(1)
+			return errors.New("lost")
+		}
+		return nil
+	}
+	proxy.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
+	front := httptest.NewServer(proxy)
+	defer front.Close()
+	d.st.NasAgentBaseUrl = front.URL
+	d.start()
+	_, err = d.s.Run(ctx, nil, "test")
+	if err == nil || lost.Load() == 0 {
+		d.t.Fatalf("err %v, lost %d", err, lost.Load())
+	}
+	d.st.NasAgentBaseUrl = direct
+	d.start()
+}
+
+// runStopped is a run that ends before anything is uploaded.
+func (d *device) runStopped(ctx context.Context) {
+	d.t.Helper()
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	_, err := d.s.Run(ctx, func(p syncer.Progress) {
+		if p.Code == "export_snapshot" {
+			stop()
+		}
+	}, "test")
+	if err == nil {
+		d.t.Fatal("the run was not stopped")
+	}
+}
+
+// blockItems puts a folder in the place of the items of the last sync, so that
+// they can be neither read nor written; the function returned puts them back.
+func (d *device) blockItems() (unblock func()) {
+	d.t.Helper()
+	path := filepath.Join(d.layout.Root, "sync", "last-items.json")
+	if err := os.Rename(path, path+".aside"); err != nil {
+		d.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "in the way"), 0o700); err != nil {
+		d.t.Fatal(err)
+	}
+	return func() {
+		d.t.Helper()
+		if err := os.RemoveAll(path); err != nil {
+			d.t.Fatal(err)
+		}
+		if err := os.Rename(path+".aside", path); err != nil {
+			d.t.Fatal(err)
+		}
+	}
+}
+
+func (d *device) wantTexts(want ...string) {
+	d.t.Helper()
+	got := d.texts()
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		d.t.Errorf("%s has %v, want %v", d.name, got, want)
+	}
+}
+
+// While the items of the last sync cannot be read, a lost answer is not
+// settled without them.
+func TestLostAnswerWhileTheItemsCannotBeRead(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "shared", base, "h-1"), textItem(guid(2), "deleted by B", base, "h-2")}
+	a.run(ctx)
+	b.run(ctx)
+	a.hist.add(textItem(guid(3), "new from A", base.Add(time.Minute), "h-3"))
+	a.runLosingTheAnswer(ctx)
+	b.run(ctx)
+	b.hist.drop("deleted by B")
+	b.run(ctx)
+
+	unblock := a.blockItems()
+	if _, err := a.s.Run(ctx, nil, "test"); err == nil {
+		t.Fatal("the run went on without the items")
+	}
+	unblock()
+	a.start()
+	a.run(ctx)
+	b.run(ctx)
+	a.wantTexts("new from A", "shared")
+	b.wantTexts("new from A", "shared")
+}
+
+// An upload that is found to have arrived is settled only once its items are
+// written down: the history has changed since and does not tell them.
+func TestLostAnswerWhoseItemsCannotBeWritten(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "shared", base, "h-1")}
+	a.run(ctx)
+	b.run(ctx)
+	a.hist.add(textItem(guid(2), "deleted by B", base.Add(time.Minute), "h-2"))
+	a.runLosingTheAnswer(ctx)
+	a.hist.add(textItem(guid(3), "new from A", base.Add(2*time.Minute), "h-3"))
+
+	unblock := a.blockItems()
+	if _, err := a.s.Run(ctx, nil, "test"); err == nil {
+		t.Fatal("the run went on without the items")
+	}
+	unblock()
+	a.start()
+	a.runStopped(ctx) // the lost answer is settled, and no more
+	a.start()
+
+	b.run(ctx)
+	b.hist.drop("deleted by B")
+	b.run(ctx)
+	a.run(ctx)
+	b.run(ctx)
+	a.wantTexts("new from A", "shared")
+	b.wantTexts("new from A", "shared")
+}
+
+// Three devices copied the same content. The id that the merge of the first
+// was made from is gone from both sides by the time it is tried again.
+func TestCopiesOfThreeDevicesAddUp(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	st := b.settings()
+	c := newDevice(t, &nastest.Server{URL: st.NasAgentBaseUrl}, "C", syncclient.TokenSet{
+		AccessToken: model.Str(st.AuthAccessToken), RefreshToken: model.Str(st.AuthRefreshToken),
+		ExpiresAt: time.UnixMilli(st.AuthExpiresAtUnixMs),
+	})
+	a.hist.items = []model.Item{textItem(guid(1), "old", base, "h-1")}
+	for _, d := range []*device{a, b, c} {
+		d.run(ctx)
+	}
+	b.hist.add(textItem(guid(2), "same", base.Add(time.Minute), "h-same"))
+	b.run(ctx)
+	a.hist.add(textItem(guid(3), "same", base.Add(3*time.Minute), "h-same"))
+	a.runStopped(ctx)
+	if a.count("same") != 2 {
+		t.Fatalf("A counts %d: the merge was not applied", a.count("same"))
+	}
+	c.hist.add(textItem(guid(4), "same", base.Add(2*time.Minute), "h-same"))
+	c.run(ctx)
+	c.edit("same", func(it *model.Item) {
+		if it.ID != guid(4) || it.CopyCount != 2 {
+			t.Fatalf("C: %+v", it)
+		}
+	})
+	a.start()
+	for _, d := range []*device{a, b, c} {
+		d.run(ctx)
+		if d.count("same") != 3 {
 			t.Errorf("%s counts %d", d.name, d.count("same"))
 		}
 	}

@@ -40,9 +40,9 @@ func TestUploadIntentOfAnEmptyHistory(t *testing.T) {
 		if err := s.recoverUploadIntent(ManifestInfo{Version: "v1", SnapshotSHA256: "receipt"}, ""); err != nil {
 			t.Fatal(err)
 		}
-		items, counts := s.agreedItems(*st)
-		if known := items != nil; known == older || counts == older || len(items) != 0 {
-			t.Errorf("older %v: %v, %v", older, items, counts)
+		last, known, err := s.agreedOf(*st)
+		if err != nil || known == older || last.Unsure || len(last.Items) != 0 {
+			t.Errorf("older %v: %+v, %v, %v", older, last, known, err)
 		}
 	}
 }

@@ -370,6 +370,12 @@ func (s *Syncer) PersistSyncState(localFingerprint string, m ManifestInfo, accou
 	if s.holdsState() {
 		return errors.New("sync: deletion repair is not durable")
 	}
+	if account != "" && !strings.EqualFold(syncclient.AccountID(model.Str(s.settings().AuthAccessToken)), account) {
+		return ErrSessionChanged
+	}
+	if err := s.rememberItems(localFingerprint); err != nil {
+		return err
+	}
 	skipped := false
 	err := s.cfg.Settings.Update(func(st *model.Settings) {
 		if account != "" {
@@ -393,9 +399,6 @@ func (s *Syncer) PersistSyncState(localFingerprint string, m ManifestInfo, accou
 	})
 	if skipped {
 		return ErrSessionChanged
-	}
-	if err == nil {
-		s.rememberItems(localFingerprint)
 	}
 	return err
 }
@@ -1484,12 +1487,15 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 	// Two histories that were the same once: what one side deleted since goes
 	// from the other too, and the limits hold as for any other change. (An
 	// interrupted upload is neither: its merge is finished as it began.)
-	last, known := s.agreedOf(localSettings)
-	agreed, counts := s.agreedItems(localSettings)
+	last, known, err := s.agreedOf(localSettings)
+	if err != nil {
+		return err
+	}
+	agreed := last.Items
 	again := hasCheckpoint(localSettings) && !last.First && (known || model.Str(localSettings.SyncLastLocalFingerprint) != pendingUploadFingerprint)
 	var theirsWere *lastItems
 	counted := agreed // what the copies of both sides are counted from
-	if !counts {
+	if last.Unsure {
 		counted = nil
 	}
 
