@@ -11,6 +11,22 @@ import (
 // sides since agreed, the last sync, add up; without it (nil) the sides may
 // tell of the same copies, and the larger count is taken.
 func recountMergedSides(merged, remote, local []model.Item, agreed map[string]lastItem) {
+	recountSides(merged, remote, local, agreed, func(r, l, base int64) int32 { return countOfBoth(r, l, base, agreed != nil) })
+}
+
+// recountDownloaded is recountMergedSides for a download: before is the local
+// history when it began. The server's count holds, whether or not the two had
+// synced before, and only the copies made here since are added to it.
+func recountDownloaded(merged, remote, local, before []model.Item) {
+	recountSides(merged, remote, local, lastItemsOf("", before).Items, func(r, l, base int64) int32 {
+		if r > 0 {
+			l = r + max(0, l-base)
+		}
+		return int32(max(1, min(l, math.MaxInt32)))
+	})
+}
+
+func recountSides(merged, remote, local []model.Item, agreed map[string]lastItem, count func(r, l, base int64) int32) {
 	all := append(append([]model.Item(nil), remote...), local...)
 	parent := make([]int, len(all))
 	for i := range parent {
@@ -59,7 +75,7 @@ func recountMergedSides(merged, remote, local []model.Item, agreed map[string]la
 	for i, it := range merged {
 		if j, ok := ids[strings.ToLower(it.ID)]; ok {
 			v := totals[find(j)]
-			merged[i].CopyCount = countOfBoth(v[0], v[1], base[find(j)], agreed != nil)
+			merged[i].CopyCount = count(v[0], v[1], base[find(j)])
 		}
 	}
 }

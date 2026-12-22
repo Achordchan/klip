@@ -197,6 +197,11 @@ func (s *Syncer) UploadAfterLocalMutation(ctx context.Context) (*syncclient.Uplo
 	if err != nil {
 		return nil, err
 	}
+	// An upload whose answer was lost may be part of what is there: known
+	// before a merge counts the changes of both sides.
+	if err := s.recoverUploadIntent(manifest, account); err != nil {
+		return nil, err
+	}
 	st := s.settings()
 	if s.cfg.AskFirstSync && !hasCheckpoint(st) && (manifest.UpdatedAt != nil || s.ofOtherAccount(account)) {
 		// The first sync, and the choice that may go before it, come first.

@@ -3,10 +3,15 @@ package syncer_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -373,5 +378,127 @@ func TestOtherAccountMarkOutlivesAFailedBinding(t *testing.T) {
 	a.run(ctx)
 	if _, err := os.Stat(mark); !os.IsNotExist(err) {
 		t.Fatalf("the mark is still there: %v", err)
+	}
+}
+
+// The cloud's history that was chosen has been emptied by another device.
+func TestChosenCloudThatWasEmptied(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "cloud", base, "h-1")}
+	a.run(ctx)
+	b.hist.items = []model.Item{textItem(guid(2), "local", base, "h-2")}
+	b.s.ChooseFirstSync(syncclient.AccountID(model.Str(b.settings().AuthAccessToken)), syncer.FirstSyncUseCloud)
+	a.hist.drop("cloud")
+	a.run(ctx)
+	if _, err := b.s.Run(ctx, nil, "test"); !errors.Is(err, syncer.ErrCloudGone) {
+		t.Fatalf("err %v", err)
+	}
+	if got := b.texts(); !slices.Equal(got, []string{"local"}) {
+		t.Fatalf("B has %v", got)
+	}
+}
+
+// The local history that was chosen is emptied while the sync runs.
+func TestChosenLocalEmptiedMeanwhile(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "cloud", base, "h-1")}
+	a.run(ctx)
+	b.hist.items = []model.Item{textItem(guid(2), "local", base, "h-2")}
+	b.s.ChooseFirstSync(syncclient.AccountID(model.Str(b.settings().AuthAccessToken)), syncer.FirstSyncUseLocal)
+	_, err := b.s.Run(ctx, func(p syncer.Progress) {
+		if p.Code == "prepare_local" { // the cloud's is backed up by now
+			b.hist.drop("local")
+		}
+	}, "test")
+	if !errors.Is(err, syncer.ErrLocalGone) {
+		t.Fatalf("err %v", err)
+	}
+	if res := a.run(ctx); res.Decision.Direction != syncer.None {
+		t.Fatalf("the cloud was changed: %+v", res.Decision)
+	}
+}
+
+// The counts of a history that is replaced do not come back with a copy made
+// during the download; that copy itself counts.
+func TestReplacedCountsStayReplaced(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	one, two := textItem(guid(1), "one", base, "h-1"), textItem(guid(2), "two", base, "h-2")
+	one.CopyCount, two.CopyCount = 2, 2
+	a.hist.items = []model.Item{one, two}
+	a.run(ctx)
+	one.CopyCount, two.CopyCount = 10, 10
+	b.hist.items = []model.Item{one, two}
+	b.s.ChooseFirstSync(syncclient.AccountID(model.Str(b.settings().AuthAccessToken)), syncer.FirstSyncUseCloud)
+	copied := false
+	_, err := b.s.Run(ctx, func(p syncer.Progress) {
+		if !copied && p.Code == "download_snapshot" {
+			copied = true
+			b.hist.add(textItem(guid(3), "during", base.Add(time.Minute), "h-3"))
+			b.copyAgain("two", base.Add(2*time.Minute))
+		}
+	}, "test")
+	if err != nil || !copied {
+		t.Fatalf("err %v, copied %v", err, copied)
+	}
+	a.run(ctx)
+	for _, d := range []*device{a, b} {
+		if d.count("one") != 2 || d.count("two") != 3 || d.count("during") != 1 {
+			t.Errorf("%s: %d, %d, %d", d.name, d.count("one"), d.count("two"), d.count("during"))
+		}
+	}
+}
+
+// An upload that arrived, but whose answer was lost, is not counted again
+// when another device has gone on from it.
+func TestLostAnswerIsNotCountedTwice(t *testing.T) {
+	for _, mutation := range []bool{false, true} {
+		ctx, a, b, base := twoDevices(t)
+		a.hist.items = []model.Item{textItem(guid(1), "shared", base, "h-1")}
+		a.run(ctx)
+		b.run(ctx)
+
+		to, err := url.Parse(a.settings().NasAgentBaseUrl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lost atomic.Int32
+		proxy := httputil.NewSingleHostReverseProxy(to)
+		proxy.ModifyResponse = func(r *http.Response) error {
+			if r.Request.Method != http.MethodGet && strings.Contains(r.Request.URL.Path, "snapshot") && r.StatusCode < 300 {
+				lost.Add(1)
+				return errors.New("lost")
+			}
+			return nil
+		}
+		proxy.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
+		front := httptest.NewServer(proxy)
+		direct := a.settings().NasAgentBaseUrl
+		a.st.NasAgentBaseUrl = front.URL
+		a.start()
+		a.copyAgain("shared", base.Add(time.Minute))
+		_, err = a.s.Run(ctx, nil, "test")
+		front.Close()
+		if err == nil || lost.Load() == 0 {
+			t.Fatalf("err %v, lost %d", err, lost.Load())
+		}
+
+		b.run(ctx)
+		b.copyAgain("shared", base.Add(2*time.Minute))
+		b.run(ctx)
+		if b.count("shared") != 3 {
+			t.Fatalf("B counts %d: the lost upload did not arrive", b.count("shared"))
+		}
+		a.st.NasAgentBaseUrl = direct
+		a.start()
+		if mutation {
+			if _, err := a.s.UploadAfterLocalMutation(ctx); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			a.run(ctx)
+		}
+		if a.count("shared") != 3 {
+			t.Errorf("mutation %v: A counts %d", mutation, a.count("shared"))
+		}
 	}
 }

@@ -749,6 +749,11 @@ func (s *Syncer) upload(ctx context.Context, progress func(Progress), reason, ac
 		}
 	}()
 
+	if len(items) == 0 && s.firstChoiceFor(account) == FirstSyncUseLocal {
+		// Emptied since the user chose to put it in the cloud's place.
+		s.ForgetFirstSync()
+		return nil, "", ErrLocalGone
+	}
 	fp = Fingerprint(items)
 	uploaded := lastItemsOf(fp, items)
 	s.noteItems(uploaded)
@@ -1147,6 +1152,11 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 
 	if s.accountChanged(account) {
 		return DownloadResult{}, ErrSessionChanged
+	}
+	if len(data.Items) == 0 && s.firstChoiceFor(account) == FirstSyncUseCloud {
+		// Emptied since the user chose to use it: they saw a history there.
+		s.ForgetFirstSync()
+		return DownloadResult{}, ErrCloudGone
 	}
 	oldSettings := s.settings()
 	undo := &settingsUndo{old: oldSettings, account: account, identities: data.Items}
@@ -2169,8 +2179,9 @@ func withoutDeletedSince(remote, then, now []model.Item) []model.Item {
 
 // MergeForDownload merges a downloaded history with the local one when a
 // capture arrived during the download. Unlike a first merge, the two sides
-// share a synchronized baseline: the copies either side made since add up.
-// Without one (nil) the copy count of an item both sides have is the larger.
+// are told apart by baseline, the local one when the download began: the
+// copies made here since are added to the server's count. Without one (nil) the
+// copy count of an item both sides have is the larger.
 func MergeForDownload(remote, local, baseline []model.Item) []model.Item {
 	localByID := make(map[string]model.Item, len(local))
 	localIDs := make(map[string]bool, len(local))
@@ -2219,10 +2230,6 @@ func MergeForDownload(remote, local, baseline []model.Item) []model.Item {
 		}
 	}
 
-	var shared map[string]lastItem // nil without a baseline
-	if baseline != nil {
-		shared = lastItemsOf("", baseline).Items
-	}
 	merged := MergeItems(filteredRemote, filteredLocal)
 	localByID = make(map[string]model.Item, len(filteredLocal))
 	for _, it := range filteredLocal {
@@ -2232,7 +2239,11 @@ func MergeForDownload(remote, local, baseline []model.Item) []model.Item {
 	for _, it := range filteredRemote {
 		remoteByID[strings.ToLower(it.ID)] = it
 	}
-	recountMergedSides(merged, filteredRemote, filteredLocal, shared)
+	if baseline != nil {
+		recountDownloaded(merged, filteredRemote, filteredLocal, baseline)
+	} else {
+		recountMergedSides(merged, filteredRemote, filteredLocal, nil)
+	}
 
 	// A field the user changed during the download keeps the local value; an
 	// unchanged field takes the downloaded value (which may be a remote edit).
