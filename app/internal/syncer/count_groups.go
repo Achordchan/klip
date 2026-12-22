@@ -16,10 +16,12 @@ func recountMergedSides(merged, remote, local []model.Item, agreed map[string]la
 
 // recountDownloaded is recountMergedSides for a download: before is the local
 // history when it began. The server's count holds, whether or not the two had
-// synced before, and only the copies made here since are added to it.
-func recountDownloaded(merged, remote, local, before []model.Item) {
+// synced before, and only the copies made here since are added to it. An item
+// the server does not have keeps its count, unless the local history is
+// replaced.
+func recountDownloaded(merged, remote, local, before []model.Item, replace bool) {
 	recountSides(merged, remote, local, lastItemsOf("", before).Items, func(r, l, base int64) int32 {
-		if r > 0 {
+		if r > 0 || replace {
 			l = r + max(0, l-base)
 		}
 		return int32(max(1, min(l, math.MaxInt32)))

@@ -427,7 +427,9 @@ func TestReplacedCountsStayReplaced(t *testing.T) {
 	a.hist.items = []model.Item{one, two}
 	a.run(ctx)
 	one.CopyCount, two.CopyCount = 10, 10
-	b.hist.items = []model.Item{one, two}
+	alone := textItem(guid(4), "only here", base, "h-4")
+	alone.CopyCount = 10
+	b.hist.items = []model.Item{one, two, alone}
 	b.s.ChooseFirstSync(syncclient.AccountID(model.Str(b.settings().AuthAccessToken)), syncer.FirstSyncUseCloud)
 	copied := false
 	_, err := b.s.Run(ctx, func(p syncer.Progress) {
@@ -435,6 +437,7 @@ func TestReplacedCountsStayReplaced(t *testing.T) {
 			copied = true
 			b.hist.add(textItem(guid(3), "during", base.Add(time.Minute), "h-3"))
 			b.copyAgain("two", base.Add(2*time.Minute))
+			b.copyAgain("only here", base.Add(3*time.Minute))
 		}
 	}, "test")
 	if err != nil || !copied {
@@ -442,18 +445,19 @@ func TestReplacedCountsStayReplaced(t *testing.T) {
 	}
 	a.run(ctx)
 	for _, d := range []*device{a, b} {
-		if d.count("one") != 2 || d.count("two") != 3 || d.count("during") != 1 {
-			t.Errorf("%s: %d, %d, %d", d.name, d.count("one"), d.count("two"), d.count("during"))
+		if d.count("one") != 2 || d.count("two") != 3 || d.count("during") != 1 || d.count("only here") != 1 {
+			t.Errorf("%s: %d, %d, %d, %d", d.name, d.count("one"), d.count("two"), d.count("during"), d.count("only here"))
 		}
 	}
 }
 
 // An upload that arrived, but whose answer was lost, is not counted again
-// when another device has gone on from it.
+// when another device has gone on from it, and what that one deleted stays
+// deleted.
 func TestLostAnswerIsNotCountedTwice(t *testing.T) {
 	for _, mutation := range []bool{false, true} {
 		ctx, a, b, base := twoDevices(t)
-		a.hist.items = []model.Item{textItem(guid(1), "shared", base, "h-1")}
+		a.hist.items = []model.Item{textItem(guid(1), "shared", base, "h-1"), textItem(guid(2), "deleted by B", base, "h-2")}
 		a.run(ctx)
 		b.run(ctx)
 
@@ -476,6 +480,7 @@ func TestLostAnswerIsNotCountedTwice(t *testing.T) {
 		a.st.NasAgentBaseUrl = front.URL
 		a.start()
 		a.copyAgain("shared", base.Add(time.Minute))
+		a.hist.add(textItem(guid(3), "new from A", base.Add(time.Minute), "h-3"))
 		_, err = a.s.Run(ctx, nil, "test")
 		front.Close()
 		if err == nil || lost.Load() == 0 {
@@ -484,6 +489,7 @@ func TestLostAnswerIsNotCountedTwice(t *testing.T) {
 
 		b.run(ctx)
 		b.copyAgain("shared", base.Add(2*time.Minute))
+		b.hist.drop("deleted by B")
 		b.run(ctx)
 		if b.count("shared") != 3 {
 			t.Fatalf("B counts %d: the lost upload did not arrive", b.count("shared"))
@@ -499,6 +505,9 @@ func TestLostAnswerIsNotCountedTwice(t *testing.T) {
 		}
 		if a.count("shared") != 3 {
 			t.Errorf("mutation %v: A counts %d", mutation, a.count("shared"))
+		}
+		if got := a.texts(); !slices.Equal(got, []string{"shared", "new from A"}) {
+			t.Errorf("mutation %v: A has %v", mutation, got)
 		}
 	}
 }

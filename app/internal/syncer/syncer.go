@@ -1177,7 +1177,7 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 			// A capture arrived while the snapshot was downloading: keep it
 			// and let the upload that follows publish both sides.
 			preMerge = Fingerprint(current)
-			next = MergeForDownload(data.Items, current, baseline)
+			next = mergeForDownload(data.Items, current, baseline, s.firstChoiceFor(account) == FirstSyncUseCloud)
 			merged = true
 		}
 		out, ap, err := snapshot.ApplyPayloads(s.cfg.Layout, importRoot, next, before)
@@ -1469,8 +1469,12 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 	// Two histories that were the same once: what one side deleted since goes
 	// from the other too, and the limits hold as for any other change. (An
 	// interrupted upload is neither: its merge is finished as it began.)
-	again := hasCheckpoint(localSettings) && model.Str(localSettings.SyncLastLocalFingerprint) != pendingUploadFingerprint
-	agreed := s.agreedItems(localSettings)
+	agreed, counts := s.agreedItems(localSettings)
+	again := hasCheckpoint(localSettings) && (agreed != nil || model.Str(localSettings.SyncLastLocalFingerprint) != pendingUploadFingerprint)
+	counted := agreed // what the copies of both sides are counted from
+	if !counts {
+		counted = nil
+	}
 
 	report(progress, "backup_snapshot", "backup local snapshot", 28)
 	kind := "pre-merge"
@@ -1559,10 +1563,10 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 				}
 				for i := range merged {
 					key := strings.ToLower(merged[i].ID)
-					merged[i].CopyCount = countOfBoth(counts[key][0], counts[key][1], int64(agreed[key].Count), agreed != nil)
+					merged[i].CopyCount = countOfBoth(counts[key][0], counts[key][1], int64(counted[key].Count), counted != nil)
 				}
 			} else {
-				recountMergedSides(merged, theirs, ours, agreed)
+				recountMergedSides(merged, theirs, ours, counted)
 			}
 		}
 		applied, ap, err := snapshot.ApplyPayloads(s.cfg.Layout, importRoot, merged, before)
@@ -2183,6 +2187,13 @@ func withoutDeletedSince(remote, then, now []model.Item) []model.Item {
 // copies made here since are added to the server's count. Without one (nil) the
 // copy count of an item both sides have is the larger.
 func MergeForDownload(remote, local, baseline []model.Item) []model.Item {
+	return mergeForDownload(remote, local, baseline, false)
+}
+
+// mergeForDownload is MergeForDownload. replace says that the user gave the
+// local history up for the server's: of its counts only the copies made since
+// the download began are left.
+func mergeForDownload(remote, local, baseline []model.Item, replace bool) []model.Item {
 	localByID := make(map[string]model.Item, len(local))
 	localIDs := make(map[string]bool, len(local))
 	for _, it := range local {
@@ -2240,7 +2251,7 @@ func MergeForDownload(remote, local, baseline []model.Item) []model.Item {
 		remoteByID[strings.ToLower(it.ID)] = it
 	}
 	if baseline != nil {
-		recountDownloaded(merged, filteredRemote, filteredLocal, baseline)
+		recountDownloaded(merged, filteredRemote, filteredLocal, baseline, replace)
 	} else {
 		recountMergedSides(merged, filteredRemote, filteredLocal, nil)
 	}

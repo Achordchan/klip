@@ -21,6 +21,10 @@ import (
 type lastItems struct {
 	Fingerprint string              `json:"fingerprint"`
 	Items       map[string]lastItem `json:"items"`
+	// Unsure is the snapshot of an upload since then of which it is not known
+	// whether it arrived. Until the next checkpoint the items still tell what
+	// was deleted and edited, but not how often each side has copied one.
+	Unsure string `json:"unsure,omitempty"`
 }
 
 type lastItem struct {
@@ -100,6 +104,22 @@ func (s *Syncer) rememberItems(fp string) {
 		}
 		last = lastItemsOf(fp, items)
 	}
+	s.writeLastItems(last)
+}
+
+// uploadUnsure keeps the items of the checkpoint in st, which is about to be
+// replaced because the upload of the snapshot sha may have arrived.
+func (s *Syncer) uploadUnsure(st model.Settings, sha string) {
+	if items, _ := s.agreedItems(st); items == nil {
+		return
+	}
+	if last, ok := s.readLastItems(); ok {
+		last.Unsure = sha
+		s.writeLastItems(last)
+	}
+}
+
+func (s *Syncer) writeLastItems(last lastItems) {
 	b, err := json.Marshal(last)
 	if err != nil {
 		return
@@ -137,14 +157,20 @@ func (s *Syncer) readLastItems() (lastItems, bool) {
 }
 
 // agreedItems is the items of the checkpoint in st, nil when they are not
-// known.
-func (s *Syncer) agreedItems(st model.Settings) map[string]lastItem {
+// known. counts says that the copies either side has made since are its own:
+// not when an upload may have carried those of this side over (Unsure).
+func (s *Syncer) agreedItems(st model.Settings) (items map[string]lastItem, counts bool) {
 	fp := strings.TrimSpace(model.Str(st.SyncLastLocalFingerprint))
 	last, ok := s.readLastItems()
-	if !ok || fp == "" || last.Fingerprint != fp {
-		return nil
+	switch {
+	case !ok || fp == "":
+		return nil, false
+	case last.Fingerprint == fp:
+		return last.Items, true
+	case fp == pendingUploadFingerprint && last.Unsure != "" && last.Unsure == model.Str(st.SyncLastRemoteVersion):
+		return last.Items, false
 	}
-	return last.Items
+	return nil, false
 }
 
 // withoutGone leaves out of items the ones the other side no longer has
