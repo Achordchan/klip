@@ -29,6 +29,9 @@ var (
 	// ErrRestoreSuperseded says another sync ran between a restore and the
 	// recording of its state: that sync's state is newer, and is kept.
 	ErrRestoreSuperseded = errors.New("sync ran after the restore")
+	// ErrCloudGone says the cloud's history, which the user chose to use, is
+	// no longer there. Nothing was changed.
+	ErrCloudGone = errors.New("the chosen cloud history is gone")
 	// ErrNoFlush says a download or a merge was asked of a Syncer that
 	// cannot save the history: it would record as saved a history that is
 	// not, and delete the files the saved one still names.

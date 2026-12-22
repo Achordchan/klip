@@ -253,6 +253,7 @@ func New(cfg Config) (*App, error) {
 			}
 		},
 	})
+	a.Syncer.AdoptCheckpoint()
 	a.Auto = syncer.NewAuto(a.Syncer, a.syncDone)
 	a.Auto.CanSync = func() bool { return a.Syncer.CanAutoSync() && !a.subscriptionPaused() && !a.choice.held() }
 	// Every sync is counted while it runs, so that Stop can wait for them (they
@@ -869,8 +870,7 @@ func (a *App) endAccountWork() {
 // none) is stored: the work of the account that is signed in now may start.
 func (a *App) beginAccountWork() {
 	a.login.Store(&loginSeen{owner: a.owner(), gen: a.acctGen.Load()})
-	a.choice.clear()
-	a.Syncer.ForgetFirstSync()
+	a.choice.begin(a.acctGen.Load(), a.Syncer.ForgetFirstSync)
 	a.mu.Lock()
 	if a.started {
 		a.acctCtx, a.acctCancel = context.WithCancel(a.ctx)

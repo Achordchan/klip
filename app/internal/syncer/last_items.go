@@ -11,7 +11,8 @@ import (
 )
 
 // lastItems is the history as it was when this device and the server last
-// agreed: the id of each item, with a mark of what it held and how often it
+// agreed: the id of each item, with a mark of what it held, its note and pin,
+// and how often it
 // had been copied. It is what a three-way merge needs to tell an item the other device deleted (it was
 // there, and is not changed here) from one this device added.
 //
@@ -23,14 +24,16 @@ type lastItems struct {
 }
 
 type lastItem struct {
-	Mark  string `json:"mark"`
-	Count int32  `json:"count"`
+	Mark   string  `json:"mark"`
+	Count  int32   `json:"count"`
+	Note   *string `json:"note,omitempty"`
+	Pinned bool    `json:"pinned,omitempty"`
 }
 
 func lastItemsOf(fp string, items []model.Item) lastItems {
 	last := lastItems{Fingerprint: fp, Items: make(map[string]lastItem, len(items))}
 	for _, it := range items {
-		last.Items[strings.ToLower(it.ID)] = lastItem{itemMark(it), max(1, it.CopyCount)}
+		last.Items[strings.ToLower(it.ID)] = lastItem{itemMark(it), max(1, it.CopyCount), it.Note, it.Pinned}
 	}
 	return last
 }
@@ -70,24 +73,24 @@ func (s *Syncer) lastItemsPath() string {
 }
 
 // rememberItems writes down the history the checkpoint fp is of: the one
-// noted for it, else the current one. A history that is not it is not used: nothing is
-// written, and the file
-// that is there no longer matches the checkpoint. The same goes for a failed
-// write, so it is not an error of the sync.
+// noted for it, else the current one. A history that is not it is not used:
+// nothing is written, and the file that is there no longer matches the
+// checkpoint. The same goes for a failed write, so it is not an error of the
+// sync.
 func (s *Syncer) rememberItems(fp string) {
-	if s.cfg.History == nil || strings.TrimSpace(s.cfg.Layout.Root) == "" {
+	if fp == "" || s.cfg.History == nil || strings.TrimSpace(s.cfg.Layout.Root) == "" {
+		return
+	}
+	if old, ok := s.readLastItems(); ok && old.Fingerprint == fp {
 		return
 	}
 	last, ok := s.notedItems(fp)
 	if !ok {
 		items := s.cfg.History.Items()
-		if fp == "" || Fingerprint(items) != fp {
+		if Fingerprint(items) != fp {
 			return
 		}
 		last = lastItemsOf(fp, items)
-	}
-	if old, ok := s.readLastItems(); ok && old.Fingerprint == fp {
-		return
 	}
 	b, err := json.Marshal(last)
 	if err != nil {
@@ -101,6 +104,19 @@ func (s *Syncer) rememberItems(fp string) {
 	if os.WriteFile(tmp, b, 0o600) != nil || durable.Rename(tmp, path) != nil {
 		_ = os.Remove(tmp)
 	}
+}
+
+// AdoptCheckpoint is for the start of the program, before anything is copied:
+// version 1.0.16 and older leave a checkpoint without its items, and while the
+// history is still the one it is of they can be written down.
+//
+// When it has changed since, they are lost: the first merge then keeps
+// everything of both sides, so that something deleted meanwhile may come back
+// once, but nothing is lost.
+func (s *Syncer) AdoptCheckpoint() {
+	s.workflow.Lock()
+	defer s.workflow.Unlock()
+	s.rememberItems(strings.TrimSpace(model.Str(s.settings().SyncLastLocalFingerprint)))
 }
 
 func (s *Syncer) readLastItems() (lastItems, bool) {
@@ -143,6 +159,50 @@ func withoutGone(items, other []model.Item, agreed map[string]lastItem) []model.
 		out = append(out, it)
 	}
 	return out
+}
+
+// settleEdits gives an item both sides have the note and the pin that one of
+// them changed since agreed, on both, so that the merge does not take the
+// other side's old ones. Where both changed the note the rule of the merge
+// holds. An item that got another id on the other device (its copy of the same
+// content) is found by its content when byContent is set.
+func settleEdits(theirs, ours []model.Item, agreed map[string]lastItem, byContent bool) (t, o []model.Item) {
+	if len(agreed) == 0 {
+		return theirs, ours
+	}
+	t, o = append([]model.Item(nil), theirs...), append([]model.Item(nil), ours...)
+	ids, keys := map[string]int{}, map[string]int{}
+	for i, it := range t {
+		ids[strings.ToLower(it.ID)] = i
+		if k := MergeKey(it); k != "" {
+			keys[k] = i
+		}
+	}
+	for i := range o {
+		was, ok := agreed[strings.ToLower(o[i].ID)]
+		if !ok {
+			continue
+		}
+		j, ok := ids[strings.ToLower(o[i].ID)]
+		if !ok && byContent {
+			j, ok = keys[MergeKey(o[i])]
+		}
+		if !ok {
+			continue
+		}
+		switch {
+		case sameNote(o[i].Note, was.Note):
+			o[i].Note = t[j].Note
+		case sameNote(t[j].Note, was.Note):
+			t[j].Note = o[i].Note
+		}
+		if o[i].Pinned == was.Pinned {
+			o[i].Pinned = t[j].Pinned
+		} else {
+			t[j].Pinned = o[i].Pinned
+		}
+	}
+	return t, o
 }
 
 // hasCheckpoint says that this device has synced with the account before: a

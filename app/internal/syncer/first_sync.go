@@ -94,6 +94,12 @@ func (s *Syncer) firstSync(ctx context.Context, d Decision, local []model.Item, 
 	if d.Direction == Upload && choice == FirstSyncAsk && len(local) > 0 && s.ofOtherAccount(account) {
 		return d, &ChoiceError{Account: account, Local: len(local), OtherAccount: true}
 	}
+	if d.Direction == Upload && choice == FirstSyncUseCloud && len(local) > 0 {
+		// There is no cloud history any more. Uploading the local one is the
+		// opposite of what was chosen: the next sync starts afresh.
+		s.ForgetFirstSync()
+		return d, ErrCloudGone
+	}
 	if d.Reason != "first_sync_merge" && (d.Reason != "pending_upload_remote_changed" || choice != FirstSyncUseLocal) {
 		return d, nil
 	}
@@ -117,6 +123,9 @@ func (s *Syncer) firstSync(ctx context.Context, d Decision, local []model.Item, 
 		n, err := s.cloudCount(ctx, account)
 		if err != nil {
 			return d, err
+		}
+		if n == 0 && len(local) > 0 && s.ofOtherAccount(account) {
+			return d, &ChoiceError{Account: account, Local: len(local), OtherAccount: true}
 		}
 		if n > 0 {
 			return d, &ChoiceError{Account: account, Local: len(local), Cloud: n, CloudAt: d.Manifest.UpdatedAt}

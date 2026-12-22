@@ -1530,7 +1530,7 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 		}
 		theirs := s.withoutDeleted(withoutGone(withoutDeletedSince(remote.Items, local, current), current, agreed))
 		ours := s.withoutDeleted(withoutGone(current, remote.Items, agreed))
-		merged = merge(theirs, ours)
+		merged = merge(settleEdits(theirs, ours, agreed, localSettings.MergeDuplicates && (remote.Settings == nil || remote.Settings.MergeDuplicates)))
 		if hasCheckpoint(localSettings) {
 			if !localSettings.MergeDuplicates || (remote.Settings != nil && !remote.Settings.MergeDuplicates) {
 				counts := map[string][2]int64{}

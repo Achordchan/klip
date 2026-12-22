@@ -96,6 +96,13 @@ func newDevice(t *testing.T, srv *nastest.Server, name string, tok syncclient.To
 	d.st.AuthAccessToken, d.st.AuthRefreshToken = &tok.AccessToken, &tok.RefreshToken
 	d.st.AuthExpiresAtUnixMs = tok.ExpiresAt.UnixMilli()
 	d.st.NasAgentBaseUrl = srv.URL
+	d.start()
+	return d
+}
+
+// start is the start of the program: what it kept in memory is gone.
+func (d *device) start() {
+	url := d.st.NasAgentBaseUrl
 	d.s = syncer.New(syncer.Config{
 		Layout: d.layout,
 		Settings: syncclient.Settings{
@@ -104,11 +111,10 @@ func newDevice(t *testing.T, srv *nastest.Server, name string, tok syncclient.To
 		},
 		History:          d.hist,
 		Flush:            func(context.Context) error { d.mu.Lock(); d.flushes++; d.mu.Unlock(); return nil },
-		Client:           syncclient.New(srv.URL),
-		BaseURL:          srv.URL,
+		Client:           syncclient.New(url),
+		BaseURL:          url,
 		SuppressAutoSync: func(on bool) { d.mu.Lock(); d.suppr = append(d.suppr, on); d.mu.Unlock() },
 	})
-	return d
 }
 
 func (d *device) run(ctx context.Context) syncer.RunResult {

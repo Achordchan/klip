@@ -73,6 +73,7 @@ func (s *Syncer) run(ctx context.Context, progress func(Progress), reason string
 		return RunResult{}, err
 	}
 	localItems := s.cfg.History.Items()
+	s.rememberItems(strings.TrimSpace(model.Str(s.settings().SyncLastLocalFingerprint)))
 	d, err := s.firstSync(ctx, s.DecideItems(manifest, localItems), localItems, account)
 	res := RunResult{Decision: d}
 	if err != nil {

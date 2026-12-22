@@ -2,6 +2,9 @@ package syncer_test
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -139,5 +142,100 @@ func TestSpentChoiceDoesNotReplace(t *testing.T) {
 	}
 	if got := b.texts(); !slices.Equal(got, []string{"from B", "from A", "shared"}) {
 		t.Errorf("B has %v", got)
+	}
+}
+
+func (d *device) edit(text string, f func(*model.Item)) {
+	d.hist.mu.Lock()
+	defer d.hist.mu.Unlock()
+	for i := range d.hist.items {
+		if model.Str(d.hist.items[i].Text) == text {
+			f(&d.hist.items[i])
+		}
+	}
+}
+
+// A note or a pin that only one side changed is that side's.
+func TestEditsOfOneSideHold(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	for i, text := range []string{"changed", "cleared", "mine", "both"} {
+		it := textItem(guid(i+1), text, base.Add(time.Duration(i)*time.Second), "h-"+text)
+		it.Note, it.Pinned = model.Ptr("before"), true
+		a.hist.items = append(a.hist.items, it)
+	}
+	a.run(ctx)
+	b.run(ctx)
+	a.edit("changed", func(it *model.Item) { it.Note, it.Pinned = model.Ptr("by A"), false })
+	a.edit("cleared", func(it *model.Item) { it.Note = nil })
+	a.edit("both", func(it *model.Item) { it.Note = model.Ptr("by A") })
+	b.edit("mine", func(it *model.Item) { it.Note, it.Pinned = nil, false })
+	b.edit("both", func(it *model.Item) { it.Note = model.Ptr("by B") })
+	b.hist.add(textItem(guid(9), "new", base.Add(time.Minute), "h-new"))
+	a.run(ctx)
+	if res := b.run(ctx); res.Decision.Reason != "both_changed_merge" {
+		t.Fatalf("%+v", res.Decision)
+	}
+	a.run(ctx)
+	want := map[string]struct {
+		note   string
+		pinned bool
+	}{"changed": {"by A", false}, "cleared": {"", true}, "mine": {"", false}, "both": {"by B", true}, "new": {"", false}}
+	for _, d := range []*device{a, b} {
+		if len(d.hist.Items()) != len(want) {
+			t.Errorf("%s has %v", d.name, d.texts())
+		}
+		for _, it := range d.hist.Items() {
+			if w := want[model.Str(it.Text)]; model.Str(it.Note) != w.note || it.Pinned != w.pinned {
+				t.Errorf("%s: %q has note %q, pinned %v", d.name, model.Str(it.Text), model.Str(it.Note), it.Pinned)
+			}
+		}
+	}
+}
+
+// Version 1.0.16 leaves a checkpoint without its items.
+func TestCheckpointOfAnOlderVersion(t *testing.T) {
+	for _, adopted := range []bool{true, false} {
+		ctx, a, b, base := twoDevices(t)
+		a.hist.items = []model.Item{textItem(guid(1), "old", base, "h-old"), textItem(guid(2), "stays", base.Add(time.Second), "h-stays")}
+		a.run(ctx)
+		b.run(ctx)
+		if err := os.Remove(filepath.Join(b.layout.Root, "sync", "last-items.json")); err != nil {
+			t.Fatal(err)
+		}
+		b.start()
+		if adopted {
+			b.s.AdoptCheckpoint() // the program starts, before anything is copied
+		}
+		a.hist.drop("old")
+		b.hist.add(textItem(guid(3), "from B", base.Add(time.Minute), "h-b"))
+		if !adopted {
+			b.s.AdoptCheckpoint() // too late
+		}
+		a.run(ctx)
+		b.run(ctx)
+		want := []string{"from B", "stays"}
+		if !adopted {
+			want = append(want, "old") // unknown: kept, not lost
+		}
+		if got := b.texts(); !slices.Equal(got, want) {
+			t.Errorf("adopted %v: B has %v", adopted, got)
+		}
+	}
+}
+
+// Who chose the cloud's history does not get the local one uploaded because
+// the cloud's went away.
+func TestChosenCloudThatIsGone(t *testing.T) {
+	ctx, a, _, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "local", base, "h-1")}
+	a.s.ChooseFirstSync(syncclient.AccountID(model.Str(a.settings().AuthAccessToken)), syncer.FirstSyncUseCloud)
+	if _, err := a.s.Run(ctx, nil, "test"); !errors.Is(err, syncer.ErrCloudGone) {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := a.s.ManifestInfo(ctx); !syncclient.IsStatus(err, 404) {
+		t.Fatalf("something was uploaded: %v", err)
+	}
+	if got := a.texts(); !slices.Equal(got, []string{"local"}) {
+		t.Fatalf("A has %v", got)
 	}
 }

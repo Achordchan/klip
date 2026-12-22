@@ -270,6 +270,15 @@ func (s *Service) Add(item model.Item) {
 			if existing.ContentHash == nil {
 				updated.ContentHash = item.ContentHash
 			}
+			// Where it was copied last. The program goes with the device: one
+			// of another computer is not the program it was copied from here.
+			if item.SourceDevice != "" || item.SourceOS != "" {
+				moved := item.SourceDevice != existing.SourceDevice || item.SourceOS != existing.SourceOS
+				updated.SourceDevice, updated.SourceOS = item.SourceDevice, item.SourceOS
+				if moved || !blank(item.SourceAppName) || !blank(item.SourceAppPath) {
+					updated.SourceAppName, updated.SourceAppPath = item.SourceAppName, item.SourceAppPath
+				}
+			}
 
 			s.items = append(s.items[:idx], s.items[idx+1:]...)
 			s.items = append([]model.Item{updated}, s.items...)

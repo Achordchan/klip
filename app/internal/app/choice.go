@@ -26,6 +26,7 @@ type SyncQuestion struct {
 // answered, or, once the user has put it off, until they ask for a sync.
 type choiceHold struct {
 	mu        sync.Mutex
+	gen       int64 // the login (App.acctGen) this is about
 	open, off bool
 }
 
@@ -35,13 +36,39 @@ func (h *choiceHold) held() bool {
 	return h.open || h.off
 }
 
-func (h *choiceHold) set(open, off bool) {
+// begin starts the login gen: a question of the one before is over, and
+// forget takes back its answer.
+func (h *choiceHold) begin(gen int64, forget func()) {
 	h.mu.Lock()
-	h.open, h.off = open, off
-	h.mu.Unlock()
+	defer h.mu.Unlock()
+	h.gen, h.open, h.off = gen, false, false
+	forget()
 }
 
-func (h *choiceHold) clear() { h.set(false, false) }
+// ask opens the question of the login gen. It is false when another login has
+// begun meanwhile: a sync of the old one must not hold the new one's back.
+func (h *choiceHold) ask(gen int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.gen != gen {
+		return false
+	}
+	h.open, h.off = true, false
+	return true
+}
+
+// answer closes the question of the login gen, or puts it off, and passes the
+// answer on with choose while no other login can begin.
+func (h *choiceHold) answer(gen int64, off bool, choose func()) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.gen != gen {
+		return false
+	}
+	h.open, h.off = false, off
+	choose()
+	return true
+}
 
 // resume ends a putting off. It is false while the question is still open.
 func (h *choiceHold) resume() bool {
@@ -64,8 +91,11 @@ func (a *App) askChoice(err error) bool {
 	if !errors.As(err, &need) || a.cfg.ChooseSync == nil || a.runGen.Load() != a.acctGen.Load() {
 		return false
 	}
-	q := SyncQuestion{Local: need.Local, Cloud: need.Cloud, CloudAt: need.CloudAt, OtherAccount: need.OtherAccount, account: need.Account, gen: a.runGen.Load()}
-	a.choice.set(true, false)
+	gen := a.runGen.Load()
+	if !a.choice.ask(gen) {
+		return false
+	}
+	q := SyncQuestion{Local: need.Local, Cloud: need.Cloud, CloudAt: need.CloudAt, OtherAccount: need.OtherAccount, account: need.Account, gen: gen}
 	a.syncMu.Lock()
 	a.changedDuringSync.Store(false)
 	a.remoteDuringSync.Store(false)
@@ -91,16 +121,12 @@ func (a *App) AnswerSync(q SyncQuestion, c syncer.FirstSync) {
 		return
 	}
 	if c == syncer.FirstSyncAsk {
-		a.choice.set(false, true)
+		a.choice.answer(q.gen, true, func() {})
 		return
 	}
-	a.Syncer.ChooseFirstSync(q.account, c)
-	if q.gen != a.acctGen.Load() {
-		a.Syncer.ForgetFirstSync() // the login ended while this was answered
-		return
+	if a.choice.answer(q.gen, false, func() { a.Syncer.ChooseFirstSync(q.account, c) }) {
+		a.startChosen(0)
 	}
-	a.choice.clear()
-	a.startChosen(0)
 }
 
 // startChosen starts the sync that was chosen. The run that asked may still be
