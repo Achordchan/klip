@@ -82,11 +82,17 @@ func (s *Syncer) recoverUploadIntent(m ManifestInfo, account string) error {
 		}
 	}
 	if !strings.EqualFold(v.SHA, m.SnapshotSHA256) && (v.Baseline == nil || !sameRemoteSnapshot(v.Baseline.Version, m.Version, v.Baseline.SHA256, m.SnapshotSHA256)) {
-		if err := s.uploadUnsure(s.settings(), v); err != nil {
+		arrived, err := s.uploadUnsure(s.settings(), v)
+		if err != nil {
 			return err
 		}
 		if err := s.PersistSyncState(pendingUploadFingerprint, ManifestInfo{Version: v.SHA, SnapshotSHA256: v.SHA}, account); err != nil {
 			return err
+		}
+		if arrived {
+			// The choice of the first sync is carried out with it: what the
+			// other devices have uploaded since is merged, not replaced.
+			s.ForgetFirstSync()
 		}
 	}
 	return os.Remove(s.uploadIntentPath())

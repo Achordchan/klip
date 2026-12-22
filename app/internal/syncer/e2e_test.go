@@ -86,6 +86,7 @@ type device struct {
 	st      model.Settings
 	flushes int
 	suppr   []bool
+	stuck   bool // the settings cannot be saved
 	s       *syncer.Syncer
 }
 
@@ -106,8 +107,16 @@ func (d *device) start() {
 	d.s = syncer.New(syncer.Config{
 		Layout: d.layout,
 		Settings: syncclient.Settings{
-			Get:    d.settings,
-			Update: func(f func(*model.Settings)) error { d.mu.Lock(); f(&d.st); d.mu.Unlock(); return nil },
+			Get: d.settings,
+			Update: func(f func(*model.Settings)) error {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				if d.stuck {
+					return errors.New("the settings cannot be saved")
+				}
+				f(&d.st)
+				return nil
+			},
 		},
 		History:          d.hist,
 		Flush:            func(context.Context) error { d.mu.Lock(); d.flushes++; d.mu.Unlock(); return nil },

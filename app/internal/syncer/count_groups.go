@@ -69,12 +69,10 @@ func recountSides(merged, remote, local []model.Item, agreed map[string]lastItem
 		totals[root] = v
 	}
 	base := map[int]int64{}
-	byKey := onlyByKey(agreed)
 	for id, was := range agreed {
 		i, ok := ids[id]
-		if !ok && byKey[was.Key] != nil {
-			// Both sides have it under another id by now.
-			i, ok = keys[strings.ToLower(was.Key)]
+		if !ok && was.As != "" {
+			i, ok = ids[was.As]
 		}
 		if ok {
 			base[find(i)] += int64(was.Count)

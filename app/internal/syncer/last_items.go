@@ -38,15 +38,16 @@ type lastItem struct {
 	Count  int32   `json:"count"`
 	Note   *string `json:"note,omitempty"`
 	Pinned bool    `json:"pinned,omitempty"`
-	// Key finds the item by its content (MergeKey), for one that has another
-	// id here.
-	Key string `json:"key,omitempty"`
+	// As is the id the item has here, when a merge that waits for its upload
+	// kept that of the local copy of the same content. An item that only has
+	// the same content is another one: copied again after a deletion.
+	As string `json:"as,omitempty"`
 }
 
 func lastItemsOf(fp string, items []model.Item) lastItems {
 	last := lastItems{Fingerprint: fp, Items: make(map[string]lastItem, len(items))}
 	for _, it := range items {
-		last.Items[strings.ToLower(it.ID)] = lastItem{itemMark(it), max(1, it.CopyCount), it.Note, it.Pinned, MergeKey(it)}
+		last.Items[strings.ToLower(it.ID)] = lastItem{Mark: itemMark(it), Count: max(1, it.CopyCount), Note: it.Note, Pinned: it.Pinned}
 	}
 	return last
 }
@@ -121,24 +122,24 @@ func (s *Syncer) rememberItems(fp string) error {
 
 // uploadUnsure keeps the items of the checkpoint in st, which is about to be
 // replaced because the upload v may have arrived. After an error it must not
-// be: the items would be lost.
-func (s *Syncer) uploadUnsure(st model.Settings, v uploadIntent) error {
+// be: the items would be lost. arrived says that it is known to have.
+func (s *Syncer) uploadUnsure(st model.Settings, v uploadIntent) (arrived bool, err error) {
 	last, ok, err := s.readLastItems()
 	if err != nil || !ok {
-		return err
+		return false, err
 	}
 	of, known := last.of(st)
 	// The upload is known to have arrived when its own items were written down
 	// for a checkpoint that could not be saved then.
-	arrived := !known && v.Fingerprint != "" && last.Fingerprint == v.Fingerprint
+	arrived = !known && v.Fingerprint != "" && last.Fingerprint == v.Fingerprint
 	if !known && !arrived {
-		return nil
+		return false, nil
 	}
 	if known {
 		last = of
 	}
 	last.Version, last.Unsure = strings.TrimSpace(v.SHA), !arrived
-	return s.writeLastItems(last)
+	return arrived, s.writeLastItems(last)
 }
 
 // mergedItems is what was merged from the server, for the record of a merge.
@@ -146,6 +147,33 @@ func mergedItems(remote []model.Item, first bool) *lastItems {
 	last := lastItemsOf("", remote)
 	last.First = first
 	return &last
+}
+
+// setAs tells which of the merged items hold the ones of last that are not
+// there under their own id. theirs is what went into the merge from the
+// server, and was the items of the sync before it: one that is unchanged since
+// may be left out of theirs because it is already held.
+func (last *lastItems) setAs(theirs, merged []model.Item, was map[string]lastItem) {
+	ids, keys := make(map[string]bool, len(merged)), make(map[string]string, len(merged))
+	for _, it := range merged {
+		id := strings.ToLower(it.ID)
+		ids[id] = true
+		if k := MergeKey(it); k != "" {
+			keys[k] = id
+		}
+	}
+	set := func(id, as string) {
+		if it, ok := last.Items[id]; ok && !ids[id] && it.As == "" && ids[as] {
+			it.As = as
+			last.Items[id] = it
+		}
+	}
+	for id, it := range was {
+		set(id, it.As)
+	}
+	for _, it := range theirs {
+		set(strings.ToLower(it.ID), keys[MergeKey(it)])
+	}
 }
 
 // rememberMerged writes down the server's items of the merge p, which waits
@@ -259,9 +287,7 @@ func withoutGone(items, other []model.Item, agreed map[string]lastItem) []model.
 // them changed since agreed, on both, so that the merge does not take the
 // other side's old ones. Where both changed the note the rule of the merge
 // holds. An item that got another id on the other device (its copy of the same
-// content) is found by its content when byContent is set, and so is what it was
-// at the last sync: after a merge that was not uploaded (rememberMerged) that
-// has the server's ids.
+// content) is found by its content when byContent is set.
 func settleEdits(theirs, ours []model.Item, agreed map[string]lastItem, byContent bool) (t, o []model.Item) {
 	if len(agreed) == 0 {
 		return theirs, ours
@@ -274,9 +300,11 @@ func settleEdits(theirs, ours []model.Item, agreed map[string]lastItem, byConten
 			keys[k] = i
 		}
 	}
-	var wasOf map[string]*lastItem
-	if byContent {
-		wasOf = onlyByKey(agreed)
+	held := map[string]lastItem{} // by the id here
+	for _, was := range agreed {
+		if was.As != "" {
+			held[was.As] = was
+		}
 	}
 	for i := range o {
 		j, ok := ids[strings.ToLower(o[i].ID)]
@@ -288,14 +316,10 @@ func settleEdits(theirs, ours []model.Item, agreed map[string]lastItem, byConten
 		}
 		was, ok := agreed[strings.ToLower(o[i].ID)]
 		if !ok {
-			was, ok = agreed[strings.ToLower(t[j].ID)]
+			was, ok = held[strings.ToLower(o[i].ID)]
 		}
 		if !ok {
-			p := wasOf[MergeKey(o[i])]
-			if p == nil {
-				continue
-			}
-			was = *p
+			continue
 		}
 		switch {
 		case sameNote(o[i].Note, was.Note):
@@ -310,19 +334,6 @@ func settleEdits(theirs, ours []model.Item, agreed map[string]lastItem, byConten
 		}
 	}
 	return t, o
-}
-
-// onlyByKey is the items by content, nil for one that several have.
-func onlyByKey(items map[string]lastItem) map[string]*lastItem {
-	out := make(map[string]*lastItem, len(items))
-	for _, it := range items {
-		if _, twice := out[it.Key]; twice || it.Key == "" {
-			out[it.Key] = nil
-		} else {
-			out[it.Key] = &it
-		}
-	}
-	return out
 }
 
 // hasCheckpoint says that this device has synced with the account before: a

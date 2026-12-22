@@ -462,8 +462,9 @@ type pendingMergeState struct {
 	// tell it then. A count or a field it changed is no proof, as the user
 	// can make the same change.
 	Added []string `json:"added,omitempty"`
-	// Remote is the server's items that were merged, for a merge that has to
-	// be uploaded: what the next merge starts from if that upload fails.
+	// Remote is the items the next merge starts from: the server's that were
+	// merged, for a merge that has to be uploaded, else those of Fingerprint.
+	// The history may have changed by the time the record is recovered.
 	Remote *lastItems `json:"remote,omitempty"`
 }
 
@@ -674,6 +675,9 @@ func (s *Syncer) recoverPendingMerge(ctx context.Context, account string) error 
 	}
 	if err := s.flush(ctx); err != nil {
 		return err
+	}
+	if p.Remote != nil && p.Remote.Fingerprint != "" && p.Remote.Fingerprint == p.Fingerprint {
+		s.noteItems(*p.Remote)
 	}
 	if err := s.rememberMerged(p, p.Version); err != nil {
 		return fmt.Errorf("recover the pending merge: %w", err)
@@ -1175,7 +1179,7 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 	oldSettings := s.settings()
 	undo := &settingsUndo{old: oldSettings, account: account, identities: data.Items}
 	var before, applied []model.Item
-	var theirsWere *lastItems // when merged
+	var theirsWere *lastItems
 	var moves *snapshot.AppliedPayloads
 	merged := false
 	preMerge, appliedFP := "", ""
@@ -1218,6 +1222,10 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 		if merged {
 			fingerprint = pendingUploadFingerprint
 			theirsWere = mergedItems(data.Items, false)
+			theirsWere.setAs(withoutDeletedSince(data.Items, baseline, current), out, nil)
+		} else {
+			last := lastItemsOf(appliedFP, out)
+			theirsWere = &last
 		}
 		oldPortable := oldSettings.Portable()
 		intended := incomingSettings(data.Settings, oldSettings)
@@ -1281,7 +1289,11 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 	// the downloaded baseline (ordinary download).
 	kept := withoutIDs(applied, limitPruned)
 	appliedFP = Fingerprint(kept)
-	s.noteItems(lastItemsOf(appliedFP, kept))
+	keptItems := lastItemsOf(appliedFP, kept)
+	s.noteItems(keptItems)
+	if !merged {
+		theirsWere = &keptItems
+	}
 	res.Fingerprint = appliedFP
 	after := appliedFP
 	fingerprint := appliedFP
@@ -1606,6 +1618,7 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 		for i := range applied {
 			applied[i].LocalSyncMutation = mutation
 		}
+		theirsWere.setAs(theirs, applied, agreed)
 		fp := Fingerprint(applied)
 		added = markOf(before, applied)
 		oldPortable := localSettings.Portable()

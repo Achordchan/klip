@@ -795,3 +795,98 @@ func TestCopiesOfThreeDevicesAddUp(t *testing.T) {
 		}
 	}
 }
+
+// Content that was deleted and copied again is a new item: the count of the
+// old one does not come back.
+func TestCopiedAgainAfterADeletion(t *testing.T) {
+	for _, both := range []bool{false, true} {
+		ctx, a, b, base := twoDevices(t)
+		old := textItem(guid(1), "same", base, "h-same")
+		old.CopyCount = 10
+		a.hist.items = []model.Item{old, textItem(guid(2), "other", base, "h-2")}
+		a.run(ctx)
+		b.run(ctx)
+		a.hist.drop("same")
+		a.hist.add(textItem(guid(3), "same", base.Add(time.Minute), "h-same"))
+		want := int32(1)
+		if both {
+			want = 2
+			b.hist.drop("same")
+			b.hist.add(textItem(guid(4), "same", base.Add(2*time.Minute), "h-same"))
+		}
+		b.hist.add(textItem(guid(5), "new from B", base.Add(3*time.Minute), "h-5"))
+		b.run(ctx)
+		a.runStopped(ctx) // and once more from the merge that waits
+		b.hist.add(textItem(guid(6), "later from B", base.Add(4*time.Minute), "h-6"))
+		b.run(ctx)
+		a.start()
+		a.run(ctx)
+		b.run(ctx)
+		for _, d := range []*device{a, b} {
+			if d.count("same") != want {
+				t.Errorf("both %v: %s counts %d, want %d", both, d.name, d.count("same"), want)
+			}
+		}
+	}
+}
+
+// A download whose items could not be written down is settled with them later,
+// though the history has changed since.
+func TestDownloadWhoseItemsCannotBeWritten(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "shared", base, "h-1")}
+	a.run(ctx)
+	b.run(ctx)
+	a.hist.add(textItem(guid(2), "deleted by A", base.Add(time.Minute), "h-2"))
+	a.run(ctx)
+	var unblock func()
+	_, err := b.s.Run(ctx, func(p syncer.Progress) {
+		if p.Code == "persist_local" {
+			unblock = b.blockItems()
+		}
+	}, "test")
+	if err == nil || unblock == nil {
+		t.Fatalf("err %v: the download went on without its items", err)
+	}
+	b.hist.add(textItem(guid(3), "new from B", base.Add(2*time.Minute), "h-3"))
+	unblock()
+	b.start()
+	b.runStopped(ctx) // the download is settled, and no more
+	b.start()
+
+	a.hist.drop("deleted by A")
+	a.run(ctx)
+	b.run(ctx)
+	a.run(ctx)
+	a.wantTexts("new from B", "shared")
+	b.wantTexts("new from B", "shared")
+}
+
+// The local history has replaced the cloud's, but that could not be saved:
+// what another device adds then is not replaced too.
+func TestChosenLocalIsUploadedOnce(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	b.hist.items = []model.Item{textItem(guid(1), "cloud", base, "h-1")}
+	b.run(ctx)
+	a.hist.items = []model.Item{textItem(guid(2), "local", base, "h-2")}
+	a.s.ChooseFirstSync(syncclient.AccountID(model.Str(a.settings().AuthAccessToken)), syncer.FirstSyncUseLocal)
+	stick := func(on bool) { a.mu.Lock(); a.stuck = on; a.mu.Unlock() }
+	_, err := a.s.Run(ctx, func(p syncer.Progress) {
+		if p.Code == "upload_snapshot" {
+			stick(true)
+		}
+	}, "test")
+	stick(false)
+	if err == nil {
+		t.Fatal("the checkpoint was saved")
+	}
+	b.run(ctx)
+	b.wantTexts("local")
+	b.hist.add(textItem(guid(3), "new from B", base.Add(time.Minute), "h-3"))
+	b.run(ctx)
+
+	a.run(ctx) // the program was not started again: the choice is still there
+	b.run(ctx)
+	a.wantTexts("local", "new from B")
+	b.wantTexts("local", "new from B")
+}
