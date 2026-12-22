@@ -72,7 +72,7 @@ type ManifestInfo struct {
 // Decision says what to do and why. Reason is one of remote_missing,
 // first_sync_merge, first_sync_remote_exists, remote_rolled_back,
 // state_matched, local_changed_only, remote_changed_only,
-// both_changed_merge, both_changed_local_empty, and, after the user's choice
+// both_changed_merge, and, after the user's choice
 // (ChooseFirstSync), first_sync_use_cloud and first_sync_use_local.
 type Decision struct {
 	Direction        Direction

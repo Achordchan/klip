@@ -157,14 +157,18 @@ func sameRefreshToken(m *model.Settings, refresh string) bool {
 // RefreshRejected says the server refused the refresh token itself: 400 for
 // a malformed one, 401 for an unknown, revoked or expired one. Anything else
 // (429, 5xx, a proxy error) is temporary and must not sign the user out; nor
-// must a 400 or 401 that is not the server's own JSON, as the page of a proxy
-// or of a network that wants a sign-in.
+// must a 400 or 401 that does not say what the server says (refresh in
+// server/src/index.ts), as that of a proxy or of a network that wants a
+// sign-in.
 func RefreshRejected(e *APIError) bool {
-	if e.StatusCode != 400 && e.StatusCode != 401 {
-		return false
-	}
 	obj := decodeObject([]byte(e.Body))
-	return scalarString(obj["error"]) != "" || scalarString(obj["detail"]) != ""
+	switch e.StatusCode {
+	case 400:
+		return scalarString(obj["error"]) == "missing refresh token"
+	case 401:
+		return scalarString(obj["detail"]) == "Unauthorized"
+	}
+	return false
 }
 
 var refreshSem = make(chan struct{}, 1)

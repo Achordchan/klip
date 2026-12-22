@@ -547,3 +547,24 @@ func TestConcurrentDownloadsOfOneTarget(t *testing.T) {
 		t.Fatalf("left behind: %d files", len(ents))
 	}
 }
+
+// Only the server's own words end a session.
+func TestOnlyTheServersRefusalCounts(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{401, `{"detail":"Unauthorized"}`, true},
+		{400, `{"error":"missing refresh token"}`, true},
+		{401, `{"error":"authentication required"}`, false},
+		{401, `{"detail":"proxy sign-in needed"}`, false},
+		{400, `{"error":"bad request"}`, false},
+		{401, `<html></html>`, false},
+		{403, `{"detail":"Unauthorized"}`, false},
+	} {
+		if got := RefreshRejected(&APIError{StatusCode: c.status, Body: c.body}); got != c.want {
+			t.Errorf("%d %s: %v", c.status, c.body, got)
+		}
+	}
+}

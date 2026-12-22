@@ -12,6 +12,9 @@ import (
 type uploadIntent struct {
 	Account, Fingerprint, SHA string
 	Baseline                  *syncBaseline
+	// Items are those of Fingerprint: after a restart the history may have
+	// changed.
+	Items map[string]lastItem `json:",omitempty"`
 }
 
 func (s *Syncer) uploadIntentPath() string {
@@ -70,6 +73,9 @@ func (s *Syncer) recoverUploadIntent(m ManifestInfo, account string) error {
 		return os.Remove(s.uploadIntentPath())
 	}
 	if strings.EqualFold(v.SHA, m.SnapshotSHA256) && v.SHA != "" {
+		if v.Items != nil {
+			s.noteItems(lastItems{Fingerprint: v.Fingerprint, Items: v.Items})
+		}
 		if err = s.PersistSyncState(v.Fingerprint, m, account); err != nil {
 			return err
 		}

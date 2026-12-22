@@ -2,12 +2,15 @@ package syncer
 
 import (
 	"klip/internal/model"
+	"math"
 	"strings"
 )
 
 // recountMergedSides uses the transitive ID/hash component, not just direct
-// matches with the representative retained by MergeItems.
-func recountMergedSides(merged, remote, local []model.Item) {
+// matches with the representative retained by MergeItems. The copies of both
+// sides since agreed, the last sync, add up; without it (nil) the sides may
+// tell of the same copies, and the larger count is taken.
+func recountMergedSides(merged, remote, local []model.Item, agreed map[string]lastItem) {
 	all := append(append([]model.Item(nil), remote...), local...)
 	parent := make([]int, len(all))
 	for i := range parent {
@@ -47,12 +50,28 @@ func recountMergedSides(merged, remote, local []model.Item) {
 		v[side] = min(int64(2147483647), v[side]+int64(max(1, it.CopyCount)))
 		totals[root] = v
 	}
+	base := map[int]int64{}
+	for id, i := range ids {
+		if was, ok := agreed[id]; ok {
+			base[find(i)] += int64(was.Count)
+		}
+	}
 	for i, it := range merged {
 		if j, ok := ids[strings.ToLower(it.ID)]; ok {
 			v := totals[find(j)]
-			merged[i].CopyCount = int32(max(v[0], v[1]))
+			merged[i].CopyCount = countOfBoth(v[0], v[1], base[find(j)], agreed != nil)
 		}
 	}
+}
+
+// countOfBoth is how often something was copied that one side has counted a
+// times and the other b times, base of them before they parted.
+func countOfBoth(a, b, base int64, known bool) int32 {
+	n := max(a, b)
+	if known {
+		n = base + max(0, a-base) + max(0, b-base)
+	}
+	return int32(max(1, min(n, math.MaxInt32)))
 }
 
 func findConnectedIdentity(candidates []model.Item, target model.Item, sides ...[]model.Item) (model.Item, bool) {

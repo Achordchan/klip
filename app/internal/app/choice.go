@@ -14,6 +14,9 @@ type SyncQuestion struct {
 	Local, Cloud int
 	// CloudAt is when the cloud's history was last changed; it may be nil.
 	CloudAt *time.Time
+	// OtherAccount asks something else: the history here was another
+	// account's, and this one has none. syncer.FirstSyncMerge uploads it.
+	OtherAccount bool
 
 	account string
 	gen     int64
@@ -61,7 +64,7 @@ func (a *App) askChoice(err error) bool {
 	if !errors.As(err, &need) || a.cfg.ChooseSync == nil || a.runGen.Load() != a.acctGen.Load() {
 		return false
 	}
-	q := SyncQuestion{Local: need.Local, Cloud: need.Cloud, CloudAt: need.CloudAt, account: need.Account, gen: a.runGen.Load()}
+	q := SyncQuestion{Local: need.Local, Cloud: need.Cloud, CloudAt: need.CloudAt, OtherAccount: need.OtherAccount, account: need.Account, gen: a.runGen.Load()}
 	a.choice.set(true, false)
 	a.syncMu.Lock()
 	a.changedDuringSync.Store(false)
@@ -92,6 +95,10 @@ func (a *App) AnswerSync(q SyncQuestion, c syncer.FirstSync) {
 		return
 	}
 	a.Syncer.ChooseFirstSync(q.account, c)
+	if q.gen != a.acctGen.Load() {
+		a.Syncer.ForgetFirstSync() // the login ended while this was answered
+		return
+	}
 	a.choice.clear()
 	a.startChosen(0)
 }
@@ -100,7 +107,7 @@ func (a *App) AnswerSync(q SyncQuestion, c syncer.FirstSync) {
 // unwinding, and turn it away.
 func (a *App) startChosen(try int) {
 	ctx := a.acct()
-	if ctx.Err() != nil || a.Auto.Trigger(ctx, "first_choice", true) || try >= 100 {
+	if ctx.Err() != nil || a.Auto.Trigger(ctx, syncer.ReasonFirstChoice, true) || try >= 100 {
 		return
 	}
 	time.AfterFunc(50*time.Millisecond, func() { a.startChosen(try + 1) })

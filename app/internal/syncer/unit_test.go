@@ -161,7 +161,7 @@ func TestDecide(t *testing.T) {
 		{"a clock step under 2 s is no rollback", remote("v1", "2026-05-30T11:59:58.5+00:00", "a"), "fp", 3, settingsWith("fp", "v1", T0, "a"), None, "state_matched"},
 		// Both sides changed: neither replaces the other, whichever is newer.
 		{"both changed", remote("v2", "2026-05-30T13:00:00+00:00", "b"), "fp2", 3, settingsWith("fp", "v1", "2026-05-30T12:00:00+00:00", "a"), Merge, "both_changed_merge"},
-		{"both changed, local empty", remote("v2", "2026-05-30T15:00:00+00:00", "b"), "fp2", 0, settingsWith("fp", "v1", "2026-05-30T12:00:00+00:00", "a"), Download, "both_changed_local_empty"},
+		{"both changed, local empty", remote("v2", "2026-05-30T15:00:00+00:00", "b"), "fp2", 0, settingsWith("fp", "v1", "2026-05-30T12:00:00+00:00", "a"), Merge, "both_changed_merge"},
 	}
 	for _, c := range cases {
 		d := Decide(c.manifest, c.fp, c.count, c.settings)

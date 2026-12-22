@@ -33,11 +33,29 @@ func syncChoiceOptions(q app.SyncQuestion) mygo.MessageOptions {
 	}
 }
 
+// otherAccountOptions asks before the history of an account that has left goes
+// to one that has none.
+func otherAccountOptions(q app.SyncQuestion) mygo.MessageOptions {
+	return mygo.MessageOptions{
+		Type:    mygo.MessageQuestion,
+		Title:   "换了账号",
+		Message: "要把这台电脑上的记录上传到新登录的账号吗？",
+		Detail: fmt.Sprintf("本机有 %d 条记录是在之前的账号下保存的，新账号的云端还没有记录。\n\n", q.Local) +
+			"上传后，登录这个账号的设备都能看到它们。不想上传的话，先清空本机记录，再点“立即同步”。确认之前不会同步。",
+		Buttons:       []string{"上传到这个账号", "以后再说"},
+		DefaultButton: 1,
+		CancelButton:  1,
+	}
+}
+
 // chooseSync asks how to treat the two histories of a first sync. It returns
 // at once: the sync that asks must not wait for the user.
 func (p *program) chooseSync(q app.SyncQuestion) {
 	go func() {
-		opts := syncChoiceOptions(q)
+		opts, choices := syncChoiceOptions(q), syncChoices
+		if q.OtherAccount {
+			opts, choices = otherAccountOptions(q), []syncer.FirstSync{syncer.FirstSyncMerge, syncer.FirstSyncAsk}
+		}
 		mygo.RunOnMain(func() {
 			// The sign-in was made in the preferences: the question belongs
 			// there while they are open.
@@ -46,8 +64,8 @@ func (p *program) chooseSync(q app.SyncQuestion) {
 			}
 		})
 		choice := syncer.FirstSyncAsk
-		if r, err := mygo.Dialog.Message(opts); err == nil && r.Button >= 0 && r.Button < len(syncChoices) {
-			choice = syncChoices[r.Button]
+		if r, err := mygo.Dialog.Message(opts); err == nil && r.Button >= 0 && r.Button < len(choices) {
+			choice = choices[r.Button]
 		}
 		p.app.AnswerSync(q, choice)
 	}()

@@ -1217,7 +1217,7 @@ func readIcons(ctx context.Context, l paths.Layout, db *sqlite.DB, items []model
 		if appicon.Read(l, app) != nil {
 			continue
 		}
-		rows, err := db.Query(ctx, "SELECT png FROM app_icons WHERE path = ?", app)
+		rows, err := db.Query(ctx, "SELECT png FROM app_icons WHERE path = ? AND typeof(png) = 'blob' AND length(png) <= ? LIMIT 1", app, appicon.MaxBytes)
 		if err != nil {
 			return err
 		}

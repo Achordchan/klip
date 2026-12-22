@@ -165,10 +165,8 @@ func Decide(manifest ManifestInfo, localFingerprint string, localCount int, s mo
 	}
 
 	// Both sides changed since they last agreed (two devices in use, or a while
-	// signed out): neither may replace the other.
-	if localCount == 0 {
-		return Decision{Download, localFingerprint, manifest, "both_changed_local_empty"}
-	}
+	// signed out): neither may replace the other. That holds for an emptied
+	// history too: a download would bring back what went here.
 	return Decision{Merge, localFingerprint, manifest, "both_changed_merge"}
 }
 

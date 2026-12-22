@@ -25,7 +25,10 @@ func TestItemBringsItsDeviceAndIcon(t *testing.T) {
 	if err := png.Encode(&icon, image.NewRGBA(image.Rect(0, 0, 32, 32))); err != nil {
 		t.Fatal(err)
 	}
-	const program = `C:\Program Files\Tool\tool.exe`
+	program := "/Applications/Tool.app"
+	if runtime.GOOS == "windows" {
+		program = `C:\Program Files\Tool\tool.exe`
+	}
 	device := func(name string, icons bool) (*App, *fakeClip) {
 		clip := &fakeClip{}
 		logf, stop := logUntilStopped(t)

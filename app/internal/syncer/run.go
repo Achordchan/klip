@@ -153,10 +153,13 @@ func (s *Syncer) run(ctx context.Context, progress func(Progress), reason string
 	if s.accountChanged(account) {
 		return res, ErrSessionChanged
 	}
+	s.ForgetFirstSync() // done
+	if err := os.Remove(s.otherAccountFile()); err != nil && !os.IsNotExist(err) {
+		return res, err
+	}
 	if err := s.bindAccount(account); err != nil {
 		return res, err
 	}
-	s.ChooseFirstSync(account, FirstSyncAsk) // done
 	return res, nil
 }
 
@@ -192,7 +195,7 @@ func (s *Syncer) UploadAfterLocalMutation(ctx context.Context) (*syncclient.Uplo
 		return nil, err
 	}
 	st := s.settings()
-	if s.cfg.AskFirstSync && manifest.UpdatedAt != nil && !hasCheckpoint(st) {
+	if s.cfg.AskFirstSync && !hasCheckpoint(st) && (manifest.UpdatedAt != nil || s.ofOtherAccount(account)) {
 		// The first sync, and the choice that may go before it, come first.
 		return nil, &ChoiceError{Account: account, CloudAt: manifest.UpdatedAt}
 	}

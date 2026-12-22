@@ -36,6 +36,8 @@ type Syncer struct {
 	changed    func()
 	unrepaired atomic.Pointer[string]
 	first      firstChoice // the answer to a ChoiceError
+	notedMu    sync.Mutex
+	noted      []lastItems // under notedMu; see noteItems
 }
 
 // rootLocks are the locks of a data folder. gate serializes the operations
@@ -748,6 +750,8 @@ func (s *Syncer) upload(ctx context.Context, progress func(Progress), reason, ac
 	}()
 
 	fp = Fingerprint(items)
+	uploaded := lastItemsOf(fp, items)
+	s.noteItems(uploaded)
 	// The history is read under the account that started the upload: a sign-in
 	// while it is being read must not ship the new account's items with this
 	// one's token.
@@ -795,7 +799,7 @@ func (s *Syncer) upload(ctx context.Context, progress func(Progress), reason, ac
 	if err := s.flush(ctx); err != nil {
 		return nil, fp, err
 	}
-	if err := s.writeUploadIntent(uploadIntent{Account: account, Fingerprint: fp, SHA: exp.SHA256}); err != nil {
+	if err := s.writeUploadIntent(uploadIntent{Account: account, Fingerprint: fp, SHA: exp.SHA256, Items: uploaded.Items}); err != nil {
 		return nil, fp, err
 	}
 	report(progress, "upload_snapshot", "上传快照", 84)
@@ -1248,7 +1252,9 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 	// Write the pending state before the history is saved: a crash after the
 	// save but before Run records it must resume the upload (merged) or keep
 	// the downloaded baseline (ordinary download).
-	appliedFP = Fingerprint(withoutIDs(applied, limitPruned))
+	kept := withoutIDs(applied, limitPruned)
+	appliedFP = Fingerprint(kept)
+	s.noteItems(lastItemsOf(appliedFP, kept))
 	res.Fingerprint = appliedFP
 	after := appliedFP
 	fingerprint := appliedFP
@@ -1527,19 +1533,21 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 		merged = merge(theirs, ours)
 		if hasCheckpoint(localSettings) {
 			if !localSettings.MergeDuplicates || (remote.Settings != nil && !remote.Settings.MergeDuplicates) {
-				counts := map[string]int32{}
-				for _, side := range [][]model.Item{remote.Items, current} {
-					for _, it := range side {
+				counts := map[string][2]int64{}
+				for side, items := range [][]model.Item{remote.Items, current} {
+					for _, it := range items {
 						key := strings.ToLower(it.ID)
-						counts[key] = max(counts[key], it.CopyCount)
+						v := counts[key]
+						v[side] = max(v[side], int64(it.CopyCount))
+						counts[key] = v
 					}
 				}
 				for i := range merged {
-					merged[i].CopyCount = max(1, counts[strings.ToLower(merged[i].ID)])
+					key := strings.ToLower(merged[i].ID)
+					merged[i].CopyCount = countOfBoth(counts[key][0], counts[key][1], int64(agreed[key].Count), agreed != nil)
 				}
-
 			} else {
-				recountMergedSides(merged, theirs, ours)
+				recountMergedSides(merged, theirs, ours, agreed)
 			}
 		}
 		applied, ap, err := snapshot.ApplyPayloads(s.cfg.Layout, importRoot, merged, before)
@@ -2215,7 +2223,7 @@ func MergeForDownload(remote, local, baseline []model.Item) []model.Item {
 	for _, it := range filteredRemote {
 		remoteByID[strings.ToLower(it.ID)] = it
 	}
-	recountMergedSides(merged, filteredRemote, filteredLocal)
+	recountMergedSides(merged, filteredRemote, filteredLocal, nil)
 
 	// A field the user changed during the download keeps the local value; an
 	// unchanged field takes the downloaded value (which may be a remote edit).
@@ -2688,18 +2696,23 @@ func (s *Syncer) bindAccount(account string) error {
 	if strings.TrimSpace(account) == "" {
 		return nil
 	}
-	dir := filepath.Join(s.cfg.Layout.Root, "sync")
+	return writeWhole(s.accountFile(), account)
+}
+
+// writeWhole writes a small file so that it is there whole or not at all.
+func writeWhole(path, text string) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	// Through a file beside it: a crash in the middle must not leave an
 	// empty file (bound to whoever signs in next) or a cut one.
-	f, err := os.CreateTemp(dir, "account.tmp-*")
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
-	if _, err := f.WriteString(account); err != nil {
+	if _, err := f.WriteString(text); err != nil {
 		f.Close()
 		os.Remove(tmp)
 		return err
@@ -2714,7 +2727,7 @@ func (s *Syncer) bindAccount(account string) error {
 		return err
 	}
 	_ = os.Chmod(tmp, 0o600)
-	if err := durable.Rename(tmp, s.accountFile()); err != nil {
+	if err := durable.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return err
 	}

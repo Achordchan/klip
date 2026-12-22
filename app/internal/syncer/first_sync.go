@@ -37,6 +37,10 @@ type ChoiceError struct {
 	Local, Cloud int
 	// CloudAt is when the server's history was last changed; it may be nil.
 	CloudAt *time.Time
+	// OtherAccount says that the local history was another account's and that
+	// this one has none yet: the question is whether it may go there.
+	// FirstSyncMerge is the yes.
+	OtherAccount bool
 }
 
 func (e *ChoiceError) Error() string { return "the first sync needs a choice" }
@@ -66,15 +70,31 @@ func (s *Syncer) firstChoiceFor(account string) FirstSync {
 	return s.first.choice
 }
 
+// ReasonFirstChoice is the reason of the Run that follows the user's choice.
+// It is the first sync, though the user asked for it.
+const ReasonFirstChoice = "first_choice"
+
+// ForgetFirstSync takes back an answer that was not carried out: it was given
+// for the login that is ending.
+func (s *Syncer) ForgetFirstSync() { s.ChooseFirstSync("", FirstSyncAsk) }
+
 // firstSync turns the merge of a first sync into what the user chose, after a
 // backup of the side that is about to be replaced, or asks for the choice.
 //
 // An upload that was interrupted leaves a state that asks for a merge
-// (pending_upload_remote_changed): while the choice stands it is that one that
-// is tried again.
+// (pending_upload_remote_changed): putting the local history in the cloud's
+// place is then tried again. Once the two have agreed the choice is spent, and
+// what changes on both sides later is merged.
 func (s *Syncer) firstSync(ctx context.Context, d Decision, local []model.Item, account string) (Decision, error) {
+	if st := s.settings(); hasCheckpoint(st) && model.Str(st.SyncLastLocalFingerprint) != pendingUploadFingerprint {
+		s.ForgetFirstSync()
+		return d, nil
+	}
 	choice := s.firstChoiceFor(account)
-	if d.Direction != Merge || (d.Reason != "first_sync_merge" && choice == FirstSyncAsk) {
+	if d.Direction == Upload && choice == FirstSyncAsk && len(local) > 0 && s.ofOtherAccount(account) {
+		return d, &ChoiceError{Account: account, Local: len(local), OtherAccount: true}
+	}
+	if d.Reason != "first_sync_merge" && (d.Reason != "pending_upload_remote_changed" || choice != FirstSyncUseLocal) {
 		return d, nil
 	}
 	switch choice {
@@ -190,18 +210,50 @@ func (s *Syncer) backupCloud(ctx context.Context, account string) error {
 // ReleaseAccount lets the account signed in now sync this folder when the one
 // it was bound to has left: a sign-in to another account drops the
 // checkpoints, and only then is there nothing of the old one left that could
-// be taken for the new one's. Its first sync is a first sync like any other.
+// be taken for the new one's. The history is still the old one's: that is
+// written down first, and nothing of it goes to the new account unasked.
+// Without anybody to ask the folder stays bound.
 func (s *Syncer) ReleaseAccount() error {
 	s.workflow.Lock()
 	defer s.workflow.Unlock()
 	st := s.settings()
 	account, bound := s.currentAccount(), s.boundAccount()
-	if account == "" || bound == "" || strings.EqualFold(account, bound) ||
+	if !s.cfg.AskFirstSync || account == "" || bound == "" || strings.EqualFold(account, bound) ||
 		model.Str(st.SyncLastLocalFingerprint) != "" || model.Str(st.SyncLastRemoteVersion) != "" {
 		return nil
+	}
+	if err := writeWhole(s.otherAccountFile(), strings.TrimSpace(strings.Join(append(s.otherAccounts(), bound), "\n"))); err != nil {
+		return err
 	}
 	if err := os.Remove(s.accountFile()); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
+}
+
+// otherAccountFile names, a line each, the accounts that have left and whose
+// history may be the one here. It goes once an account has synced.
+func (s *Syncer) otherAccountFile() string {
+	return filepath.Join(s.cfg.Layout.Root, "sync", "other-account")
+}
+
+func (s *Syncer) otherAccounts() []string {
+	b, _ := os.ReadFile(s.otherAccountFile())
+	return strings.Fields(string(b))
+}
+
+// ofOtherAccount says that the history here may be that of another account
+// than the one signed in now. A file that cannot be read says so too.
+func (s *Syncer) ofOtherAccount(account string) bool {
+	b, err := os.ReadFile(s.otherAccountFile())
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	names := strings.Fields(string(b))
+	for _, name := range names {
+		if !strings.EqualFold(name, account) {
+			return true
+		}
+	}
+	return len(names) == 0
 }

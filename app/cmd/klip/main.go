@@ -52,7 +52,9 @@ var trayTemplate []byte
 // the sync. nil when there is none.
 func (p *program) appIcon(path string) *ui.Bitmap {
 	if runtime.GOOS == "windows" {
-		if bm := shelfwin.SystemIcon(path); bm != nil {
+		if !appicon.Local(path) {
+			// not looked at: see Local
+		} else if bm := shelfwin.SystemIcon(path); bm != nil {
 			return bm
 		}
 	} else if bm := bitmapOf(appIconPNG(path)); bm != nil {
@@ -77,6 +79,9 @@ func bitmapOf(png []byte) *ui.Bitmap {
 // and the icon is the one Finder shows. It is drawn at 18 points, so 36 pixels
 // keeps it sharp on Retina.
 func appIconPNG(path string) []byte {
+	if !appicon.Local(path) {
+		return nil
+	}
 	if runtime.GOOS == "windows" {
 		return shelfwin.SystemIconPNG(path)
 	}

@@ -10,7 +10,9 @@ import (
 	"encoding/hex"
 	"image/png"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -21,9 +23,9 @@ import (
 )
 
 const (
-	// maxBytes and maxSide bound one icon, MaxCount those of a snapshot: what
+	// MaxBytes and maxSide bound one icon, MaxCount those of a snapshot: what
 	// comes from another device is not taken as it is.
-	maxBytes = 64 << 10
+	MaxBytes = 64 << 10
 	maxSide  = 256
 	MaxCount = 400
 	// unused is how long an icon stays that no item refers to.
@@ -67,11 +69,17 @@ func Add(l paths.Layout, app string, b []byte) {
 }
 
 func valid(b []byte) bool {
-	if len(b) == 0 || len(b) > maxBytes {
+	if len(b) == 0 || len(b) > MaxBytes {
 		return false
 	}
 	c, err := png.DecodeConfig(bytes.NewReader(b))
-	return err == nil && c.Width > 0 && c.Height > 0 && c.Width <= maxSide && c.Height <= maxSide
+	if err != nil || c.Width <= 0 || c.Height <= 0 || c.Width > maxSide || c.Height > maxSide {
+		return false
+	}
+	// The head may be right and the rest cut off: what is kept is not
+	// replaced later, so it must be whole.
+	_, err = png.Decode(bytes.NewReader(b))
+	return err == nil
 }
 
 // Apps are the paths of the programs of items, each once, newest item first.
@@ -91,12 +99,30 @@ func Apps(items []model.Item) []string {
 	return out
 }
 
+// Local says that looking at app stays on this computer. The path may come
+// from another device: one of a network share would make Windows (or the
+// automounter of macOS) sign in to whatever server it names.
+func Local(app string) bool { return local(app, runtime.GOOS) }
+
+func local(app, goos string) bool {
+	if goos == "windows" {
+		return len(app) > 3 && app[1] == ':' && (app[2] == '\\' || app[2] == '/') &&
+			(app[0]|0x20) >= 'a' && (app[0]|0x20) <= 'z'
+	}
+	p := strings.ToLower(path.Clean(app)) // the disk of a Mac ignores case
+	return strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "/net/") && !strings.HasPrefix(p, "/network/") &&
+		!strings.HasPrefix(p, "/system/volumes/data/net/") && !strings.HasPrefix(p, "/system/volumes/data/network/")
+}
+
 // Collector gets the icons of the programs on this device.
 type Collector struct {
 	Layout paths.Layout
 	// Icon is the icon of a program on this device as a PNG, nil when there
 	// is none.
 	Icon func(app string) []byte
+	// Device is the name of this computer: the icons of what was copied on
+	// another one come with the snapshot. nil takes all items for its own.
+	Device func() string
 
 	mu   sync.Mutex
 	busy bool
@@ -119,7 +145,9 @@ func (c *Collector) Collect(items []model.Item, wait time.Duration) {
 		used := map[string]bool{}
 		for _, app := range Apps(items) {
 			used[filepath.Base(file(c.Layout, app))] = true
-			if !c.none[app] && Read(c.Layout, app) == nil {
+		}
+		for _, app := range Apps(c.own(items)) {
+			if Local(app) && !c.none[app] && Read(c.Layout, app) == nil {
 				if b := c.Icon(app); valid(b) {
 					Add(c.Layout, app, b)
 				} else {
@@ -139,6 +167,21 @@ func (c *Collector) Collect(items []model.Item, wait time.Duration) {
 	case <-done:
 	case <-time.After(wait):
 	}
+}
+
+// own are the items copied on this computer, and those that do not say where.
+func (c *Collector) own(items []model.Item) []model.Item {
+	if c.Device == nil {
+		return items
+	}
+	name := c.Device()
+	var out []model.Item
+	for _, it := range items {
+		if (it.SourceDevice == "" && it.SourceOS == "") || (it.SourceDevice == name && it.SourceOS == runtime.GOOS) {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 func (c *Collector) tidy(used map[string]bool) {

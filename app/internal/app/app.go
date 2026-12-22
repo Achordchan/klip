@@ -181,7 +181,7 @@ func New(cfg Config) (*App, error) {
 	}
 	a.Capture.Device = cfg.Device
 	go cfg.Device() // asked once, which may take a moment: not at the first copy
-	icons := &appicon.Collector{Layout: cfg.Layout, Icon: cfg.AppIcon}
+	icons := &appicon.Collector{Layout: cfg.Layout, Icon: cfg.AppIcon, Device: cfg.Device}
 	// The change counter lets Capture tell the change Apply made from a copy
 	// by somebody else; where there is none, the content token does it.
 	seq := cfg.ChangeSeq
@@ -870,6 +870,7 @@ func (a *App) endAccountWork() {
 func (a *App) beginAccountWork() {
 	a.login.Store(&loginSeen{owner: a.owner(), gen: a.acctGen.Load()})
 	a.choice.clear()
+	a.Syncer.ForgetFirstSync()
 	a.mu.Lock()
 	if a.started {
 		a.acctCtx, a.acctCancel = context.WithCancel(a.ctx)
@@ -1011,7 +1012,7 @@ func (a *App) syncDone(reason string, manual bool, err error) {
 			}
 		})
 	}
-	if err == nil && !manual && current {
+	if err == nil && (!manual || reason == syncer.ReasonFirstChoice) && current {
 		a.initialOK.Store(true)
 	}
 	if a.loginWanted.Load() {
