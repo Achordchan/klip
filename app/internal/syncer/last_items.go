@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"klip/internal/durable"
 	"klip/internal/model"
 )
 
@@ -39,12 +38,15 @@ type lastItem struct {
 	Count  int32   `json:"count"`
 	Note   *string `json:"note,omitempty"`
 	Pinned bool    `json:"pinned,omitempty"`
+	// Key finds the item by its content (MergeKey), for one that has another
+	// id here.
+	Key string `json:"key,omitempty"`
 }
 
 func lastItemsOf(fp string, items []model.Item) lastItems {
 	last := lastItems{Fingerprint: fp, Items: make(map[string]lastItem, len(items))}
 	for _, it := range items {
-		last.Items[strings.ToLower(it.ID)] = lastItem{itemMark(it), max(1, it.CopyCount), it.Note, it.Pinned}
+		last.Items[strings.ToLower(it.ID)] = lastItem{itemMark(it), max(1, it.CopyCount), it.Note, it.Pinned, MergeKey(it)}
 	}
 	return last
 }
@@ -111,19 +113,21 @@ func (s *Syncer) rememberItems(fp string) {
 		}
 		last = lastItemsOf(fp, items)
 	}
-	s.writeLastItems(last)
+	_ = s.writeLastItems(last)
 }
 
 // uploadUnsure keeps the items of the checkpoint in st, which is about to be
-// replaced because the upload of the snapshot sha may have arrived.
-func (s *Syncer) uploadUnsure(st model.Settings, sha string) {
+// replaced because the upload of the snapshot sha may have arrived. After an
+// error it must not be: the items would be lost.
+func (s *Syncer) uploadUnsure(st model.Settings, sha string) error {
 	if items, _ := s.agreedItems(st); items == nil {
-		return
+		return nil
 	}
 	if last, ok := s.readLastItems(); ok {
 		last.Version, last.Unsure = strings.TrimSpace(sha), true
-		s.writeLastItems(last)
+		return s.writeLastItems(last)
 	}
+	return nil
 }
 
 // mergedItems is what was merged from the server, for the record of a merge.
@@ -135,33 +139,29 @@ func mergedItems(remote []model.Item, first bool) *lastItems {
 
 // rememberMerged writes down the server's items of the merge p, which waits
 // for its upload with the checkpoint version. Without them the file that is
-// there must not be taken for theirs.
-func (s *Syncer) rememberMerged(p pendingMergeState, version string) {
+// there must not be taken for theirs. After an error the record of the merge
+// has to stay: nothing else has them.
+func (s *Syncer) rememberMerged(p pendingMergeState, version string) error {
 	if p.Fingerprint != pendingUploadFingerprint {
-		return
+		return nil
 	}
 	if p.Remote == nil || strings.TrimSpace(version) == "" {
-		_ = os.Remove(s.lastItemsPath())
-		return
+		if err := os.Remove(s.lastItemsPath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
 	}
 	last := *p.Remote
 	last.Version = strings.TrimSpace(version)
-	s.writeLastItems(last)
+	return s.writeLastItems(last)
 }
 
-func (s *Syncer) writeLastItems(last lastItems) {
+func (s *Syncer) writeLastItems(last lastItems) error {
 	b, err := json.Marshal(last)
 	if err != nil {
-		return
+		return err
 	}
-	path := s.lastItemsPath()
-	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) != nil || durable.Rename(tmp, path) != nil {
-		_ = os.Remove(tmp)
-	}
+	return writeWhole(s.lastItemsPath(), string(b))
 }
 
 // AdoptCheckpoint is for the start of the program, before anything is copied:
@@ -238,7 +238,9 @@ func withoutGone(items, other []model.Item, agreed map[string]lastItem) []model.
 // them changed since agreed, on both, so that the merge does not take the
 // other side's old ones. Where both changed the note the rule of the merge
 // holds. An item that got another id on the other device (its copy of the same
-// content) is found by its content when byContent is set.
+// content) is found by its content when byContent is set, and so is what it was
+// at the last sync: after a merge that was not uploaded (rememberMerged) that
+// has the server's ids.
 func settleEdits(theirs, ours []model.Item, agreed map[string]lastItem, byContent bool) (t, o []model.Item) {
 	if len(agreed) == 0 {
 		return theirs, ours
@@ -251,17 +253,34 @@ func settleEdits(theirs, ours []model.Item, agreed map[string]lastItem, byConten
 			keys[k] = i
 		}
 	}
-	for i := range o {
-		was, ok := agreed[strings.ToLower(o[i].ID)]
-		if !ok {
-			continue
+	wasOf := map[string]*lastItem{} // by content; nil when several had it
+	if byContent {
+		for _, was := range agreed {
+			if _, twice := wasOf[was.Key]; twice {
+				wasOf[was.Key] = nil
+			} else if was.Key != "" {
+				wasOf[was.Key] = &was
+			}
 		}
+	}
+	for i := range o {
 		j, ok := ids[strings.ToLower(o[i].ID)]
 		if !ok && byContent {
 			j, ok = keys[MergeKey(o[i])]
 		}
 		if !ok {
 			continue
+		}
+		was, ok := agreed[strings.ToLower(o[i].ID)]
+		if !ok {
+			was, ok = agreed[strings.ToLower(t[j].ID)]
+		}
+		if !ok {
+			p := wasOf[MergeKey(o[i])]
+			if p == nil {
+				continue
+			}
+			was = *p
 		}
 		switch {
 		case sameNote(o[i].Note, was.Note):

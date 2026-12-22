@@ -561,3 +561,94 @@ func TestMergeThatWasNotUploaded(t *testing.T) {
 		}
 	}
 }
+
+// What a merge was made from is kept until it is written down: a failure to
+// write it does not bring back what the other device deletes later.
+func TestMergeWhoseItemsCannotBeWritten(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		ctx, a, b, base := twoDevices(t)
+		a.hist.items = []model.Item{textItem(guid(1), "shared", base, "h-1"), textItem(guid(2), "deleted by B", base, "h-2")}
+		a.run(ctx)
+		b.run(ctx)
+		b.copyAgain("shared", base.Add(time.Minute))
+		b.run(ctx)
+
+		a.hist.add(textItem(guid(3), "new from A", base.Add(2*time.Minute), "h-3"))
+		path := filepath.Join(a.layout.Root, "sync", "last-items.json")
+		_, err := a.s.Run(ctx, func(p syncer.Progress) {
+			if p.Code == "persist_local" { // a folder in its place: it cannot be written
+				os.Remove(path)
+				os.MkdirAll(filepath.Join(path, "in the way"), 0o700)
+			}
+		}, "test")
+		if err == nil {
+			t.Fatal("the merge went on without its items")
+		}
+		if _, err := a.s.Run(ctx, nil, "test"); err == nil {
+			t.Fatal("the recovery went on without its items")
+		}
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+
+		b.hist.drop("deleted by B")
+		b.run(ctx)
+		if restart {
+			a.start()
+		}
+		a.run(ctx)
+		b.run(ctx)
+		for _, d := range []*device{a, b} {
+			got := d.texts()
+			slices.Sort(got)
+			if !slices.Equal(got, []string{"new from A", "shared"}) || d.count("shared") != 2 {
+				t.Errorf("restart %v: %s has %v, counts %d", restart, d.name, got, d.count("shared"))
+			}
+		}
+	}
+}
+
+// The two copied the same content, and the merge that kept the local id could
+// not be uploaded: what the other device then changes of it holds.
+func TestEditsAfterAMergeThatWasNotUploaded(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "old", base, "h-1")}
+	a.run(ctx)
+	b.run(ctx)
+	theirs := textItem(guid(2), "same", base.Add(time.Minute), "h-same")
+	theirs.Note, theirs.Pinned = model.Ptr("before"), true
+	b.hist.add(theirs)
+	b.run(ctx)
+	a.hist.add(textItem(guid(3), "same", base.Add(2*time.Minute), "h-same"))
+	stopped, stop := context.WithCancel(ctx)
+	defer stop()
+	_, err := a.s.Run(stopped, func(p syncer.Progress) {
+		if p.Code == "export_snapshot" {
+			stop()
+		}
+	}, "test")
+	if err == nil {
+		t.Fatal("the merge was uploaded")
+	}
+	a.edit("same", func(it *model.Item) {
+		if it.ID != guid(3) || !it.Pinned || model.Str(it.Note) != "before" {
+			t.Fatalf("merged: %+v", it)
+		}
+	})
+
+	b.edit("same", func(it *model.Item) { it.Note, it.Pinned = model.Ptr("after"), false })
+	b.run(ctx)
+	a.start()
+	a.run(ctx)
+	b.run(ctx)
+	for _, d := range []*device{a, b} {
+		d.edit("same", func(it *model.Item) {
+			if it.Pinned || model.Str(it.Note) != "after" {
+				t.Errorf("%s: pinned %v, note %q", d.name, it.Pinned, model.Str(it.Note))
+			}
+		})
+		if d.count("same") != 2 {
+			t.Errorf("%s counts %d", d.name, d.count("same"))
+		}
+	}
+}

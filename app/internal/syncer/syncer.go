@@ -407,7 +407,9 @@ func (s *Syncer) PersistSyncState(localFingerprint string, m ManifestInfo, accou
 // saved; until then it is what a restart recovers from.
 func (s *Syncer) persistPendingMerge(preMergeFingerprint string, basis ManifestInfo, account string) error {
 	if p, ok := s.readPendingMerge(); ok {
-		s.rememberMerged(p, basis.Version)
+		if err := s.rememberMerged(p, basis.Version); err != nil {
+			return err
+		}
 	}
 	if err := s.PersistSyncState(pendingUploadFingerprint, basis, account); err != nil {
 		return err
@@ -670,7 +672,9 @@ func (s *Syncer) recoverPendingMerge(ctx context.Context, account string) error 
 	if err := s.flush(ctx); err != nil {
 		return err
 	}
-	s.rememberMerged(p, p.Version)
+	if err := s.rememberMerged(p, p.Version); err != nil {
+		return fmt.Errorf("recover the pending merge: %w", err)
+	}
 	if err := s.PersistSyncState(p.Fingerprint, m, p.Account); err != nil {
 		return fmt.Errorf("recover the pending merge: %w", err)
 	}
