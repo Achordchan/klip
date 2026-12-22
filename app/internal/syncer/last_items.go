@@ -31,6 +31,11 @@ type lastItems struct {
 	// First says that the merge that waits is that of a first sync, which the
 	// limits must not cut.
 	First bool `json:"first,omitempty"`
+	// Account and SHA name the snapshot on the server that has the items, for
+	// those of a checkpoint. The history alone does not: another account may
+	// have had the same.
+	Account string `json:"account,omitempty"`
+	SHA     string `json:"sha256,omitempty"`
 }
 
 type lastItem struct {
@@ -102,14 +107,20 @@ func (s *Syncer) lastItemsPath() string {
 // It comes before the checkpoint, which waits when the write fails: what goes
 // once that is saved (pending-merge.json, upload-intent.json) may be the only
 // other place that tells the items.
-func (s *Syncer) rememberItems(fp string) error {
+//
+// sha is the snapshot of account that has them ("" when it is not known).
+func (s *Syncer) rememberItems(fp, account, sha string) error {
 	if fp == "" || s.cfg.History == nil || strings.TrimSpace(s.cfg.Layout.Root) == "" {
 		return nil
 	}
-	if old, ok, _ := s.readLastItems(); ok && old.Fingerprint == fp {
+	last, ok, _ := s.readLastItems()
+	ok = ok && last.Fingerprint == fp
+	if ok && (sha == "" || (last.SHA == sha && last.Account == account)) {
 		return nil
 	}
-	last, ok := s.notedItems(fp)
+	if !ok {
+		last, ok = s.notedItems(fp)
+	}
 	if !ok {
 		items := s.cfg.History.Items()
 		if Fingerprint(items) != fp {
@@ -117,6 +128,7 @@ func (s *Syncer) rememberItems(fp string) error {
 		}
 		last = lastItemsOf(fp, items)
 	}
+	last.Account, last.SHA = account, sha
 	return s.writeLastItems(last)
 }
 
@@ -131,7 +143,8 @@ func (s *Syncer) uploadUnsure(st model.Settings, v uploadIntent) (arrived bool, 
 	of, known := last.of(st)
 	// The upload is known to have arrived when its own items were written down
 	// for a checkpoint that could not be saved then.
-	arrived = !known && v.Fingerprint != "" && last.Fingerprint == v.Fingerprint
+	arrived = !known && v.SHA != "" && last.Fingerprint == v.Fingerprint &&
+		strings.EqualFold(last.SHA, v.SHA) && strings.EqualFold(last.Account, v.Account)
 	if !known && !arrived {
 		return false, nil
 	}
@@ -213,7 +226,7 @@ func (s *Syncer) writeLastItems(last lastItems) error {
 func (s *Syncer) AdoptCheckpoint() {
 	s.workflow.Lock()
 	defer s.workflow.Unlock()
-	_ = s.rememberItems(strings.TrimSpace(model.Str(s.settings().SyncLastLocalFingerprint)))
+	_ = s.rememberItems(strings.TrimSpace(model.Str(s.settings().SyncLastLocalFingerprint)), "", "")
 }
 
 // readLastItems says whether there is a file of items (one that is cut or not

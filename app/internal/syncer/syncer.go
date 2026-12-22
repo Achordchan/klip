@@ -373,7 +373,7 @@ func (s *Syncer) PersistSyncState(localFingerprint string, m ManifestInfo, accou
 	if account != "" && !strings.EqualFold(syncclient.AccountID(model.Str(s.settings().AuthAccessToken)), account) {
 		return ErrSessionChanged
 	}
-	if err := s.rememberItems(localFingerprint); err != nil {
+	if err := s.rememberItems(localFingerprint, account, strings.TrimSpace(m.SnapshotSHA256)); err != nil {
 		return err
 	}
 	skipped := false

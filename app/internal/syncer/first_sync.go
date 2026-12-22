@@ -52,13 +52,30 @@ type firstChoice struct {
 	mu      sync.Mutex
 	account string
 	choice  FirstSync
+	// replaces is the server's snapshot the local history was to replace
+	// (FirstSyncUseLocal), once that began.
+	replaces string
 }
 
 // ChooseFirstSync answers a ChoiceError for its account: the next Run does it.
 func (s *Syncer) ChooseFirstSync(account string, c FirstSync) {
 	s.first.mu.Lock()
 	defer s.first.mu.Unlock()
-	s.first.account, s.first.choice = account, c
+	s.first.account, s.first.choice, s.first.replaces = account, c, ""
+}
+
+// replacing notes the server's snapshot that is about to be replaced.
+func (s *Syncer) replacing(sha string) {
+	s.first.mu.Lock()
+	defer s.first.mu.Unlock()
+	s.first.replaces = strings.TrimSpace(sha)
+}
+
+// stillReplaces says that the server has the snapshot that was to be replaced.
+func (s *Syncer) stillReplaces(sha string) bool {
+	s.first.mu.Lock()
+	defer s.first.mu.Unlock()
+	return s.first.replaces != "" && strings.EqualFold(s.first.replaces, strings.TrimSpace(sha))
 }
 
 func (s *Syncer) firstChoiceFor(account string) FirstSync {
@@ -120,6 +137,7 @@ func (s *Syncer) firstSync(ctx context.Context, d Decision, local []model.Item, 
 		if err := s.backupCloud(ctx, account); err != nil {
 			return d, fmt.Errorf("back up the cloud history: %w", err)
 		}
+		s.replacing(d.Manifest.SnapshotSHA256)
 		d.Direction, d.Reason = Upload, "first_sync_use_local"
 	case FirstSyncAsk:
 		if !s.cfg.AskFirstSync {

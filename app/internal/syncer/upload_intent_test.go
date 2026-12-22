@@ -46,3 +46,37 @@ func TestUploadIntentOfAnEmptyHistory(t *testing.T) {
 		}
 	}
 }
+
+// The items written down prove that an upload arrived only when they are of
+// that upload: another account, or another snapshot, may have had the same.
+func TestItemsProveTheirOwnUploadOnly(t *testing.T) {
+	for _, c := range []struct {
+		name, account, sha string
+		proof              bool
+	}{
+		{"this upload", "", "receipt", true},
+		{"another account", "other", "receipt", false},
+		{"another snapshot", "", "older", false},
+		{"not known", "", "", false},
+	} {
+		srv := serveSnapshot(t, nil)
+		defer srv.Close()
+		st := signedIn(model.DefaultSettings())
+		items := []model.Item{{ID: "a", CopyCount: 1}}
+		s := unitSyncer(t, srv, st, &unitHistory{items: items})
+		last := lastItemsOf(Fingerprint(items), items)
+		if err := s.writeUploadIntent(uploadIntent{Fingerprint: last.Fingerprint, SHA: "receipt", Items: last.Items}); err != nil {
+			t.Fatal(err)
+		}
+		last.Account, last.SHA = c.account, c.sha
+		if err := s.writeLastItems(last); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.recoverUploadIntent(ManifestInfo{Version: "v2", SnapshotSHA256: "changed since"}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, known, err := s.agreedOf(*st); err != nil || known != c.proof {
+			t.Errorf("%s: known %v, %v", c.name, known, err)
+		}
+	}
+}

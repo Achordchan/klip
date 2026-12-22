@@ -629,33 +629,52 @@ func TestEditsAfterAMergeThatWasNotUploaded(t *testing.T) {
 	}
 }
 
-// runLosingTheAnswer is a run whose upload arrives, but not the answer to it;
-// the program is started again after it.
-func (d *device) runLosingTheAnswer(ctx context.Context) {
+// breakUploads starts the program again behind a proxy that breaks the
+// connection of the next upload of a snapshot, before it reaches the server or
+// (arrive) after. The function returned runs it once and checks that.
+func (d *device) breakUploads(arrive bool) (run func(context.Context)) {
 	d.t.Helper()
-	direct := d.settings().NasAgentBaseUrl
-	to, err := url.Parse(direct)
+	to, err := url.Parse(d.settings().NasAgentBaseUrl)
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	var lost atomic.Int32
+	var armed atomic.Bool
+	isUpload := func(r *http.Request) bool {
+		return r.Method != http.MethodGet && strings.Contains(r.URL.Path, "snapshot")
+	}
 	proxy := httputil.NewSingleHostReverseProxy(to)
 	proxy.ModifyResponse = func(r *http.Response) error {
-		if r.Request.Method != http.MethodGet && strings.Contains(r.Request.URL.Path, "snapshot") && r.StatusCode < 300 {
-			lost.Add(1)
+		if arrive && isUpload(r.Request) && r.StatusCode < 300 && armed.Load() {
+			armed.Store(false)
 			return errors.New("lost")
 		}
 		return nil
 	}
 	proxy.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
-	front := httptest.NewServer(proxy)
-	defer front.Close()
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !arrive && isUpload(r) && armed.CompareAndSwap(true, false) {
+			panic(http.ErrAbortHandler)
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	d.t.Cleanup(front.Close)
 	d.st.NasAgentBaseUrl = front.URL
 	d.start()
-	_, err = d.s.Run(ctx, nil, "test")
-	if err == nil || lost.Load() == 0 {
-		d.t.Fatalf("err %v, lost %d", err, lost.Load())
+	return func(ctx context.Context) {
+		d.t.Helper()
+		armed.Store(true)
+		if _, err := d.s.Run(ctx, nil, "test"); err == nil || armed.Load() {
+			d.t.Fatalf("err %v, not broken %v", err, armed.Load())
+		}
 	}
+}
+
+// runLosingTheAnswer is a run whose upload arrives, but not the answer to it;
+// the program is started again after it.
+func (d *device) runLosingTheAnswer(ctx context.Context) {
+	d.t.Helper()
+	direct := d.settings().NasAgentBaseUrl
+	d.breakUploads(true)(ctx)
 	d.st.NasAgentBaseUrl = direct
 	d.start()
 }
@@ -889,4 +908,31 @@ func TestChosenLocalIsUploadedOnce(t *testing.T) {
 	b.run(ctx)
 	a.wantTexts("local", "new from B")
 	b.wantTexts("local", "new from B")
+}
+
+// The local history was to replace the cloud's, and the upload broke. When it
+// had not arrived it is tried again; when the cloud has changed since, what is
+// there is not replaced on the old answer.
+func TestChosenLocalWhoseUploadBroke(t *testing.T) {
+	for _, arrived := range []bool{false, true} {
+		ctx, a, b, base := twoDevices(t)
+		b.hist.items = []model.Item{textItem(guid(1), "cloud", base, "h-1")}
+		b.run(ctx)
+		a.hist.items = []model.Item{textItem(guid(2), "local", base, "h-2")}
+		runBroken := a.breakUploads(arrived)
+		a.s.ChooseFirstSync(syncclient.AccountID(model.Str(a.settings().AuthAccessToken)), syncer.FirstSyncUseLocal)
+		runBroken(ctx)
+		want := []string{"local"}
+		if arrived {
+			b.run(ctx)
+			b.wantTexts("local")
+			b.hist.add(textItem(guid(3), "new from B", base.Add(time.Minute), "h-3"))
+			b.run(ctx)
+			want = append(want, "new from B")
+		}
+		a.run(ctx) // the program was not started again
+		b.run(ctx)
+		a.wantTexts(want...)
+		b.wantTexts(want...)
+	}
 }

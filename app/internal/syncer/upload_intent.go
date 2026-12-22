@@ -86,6 +86,18 @@ func (s *Syncer) recoverUploadIntent(m ManifestInfo, account string) error {
 		if err != nil {
 			return err
 		}
+		if !arrived && s.firstChoiceFor(account) == FirstSyncUseLocal {
+			// It is not known whether the local history has replaced the
+			// server's. If that is still there it has not, and is tried again.
+			// Else what is there now may have come after it: it is not
+			// replaced on the old answer, the question is asked again.
+			if !s.stillReplaces(m.SnapshotSHA256) {
+				s.ForgetFirstSync()
+			}
+			if !hasCheckpoint(s.settings()) {
+				return os.Remove(s.uploadIntentPath())
+			}
+		}
 		if err := s.PersistSyncState(pendingUploadFingerprint, ManifestInfo{Version: v.SHA, SnapshotSHA256: v.SHA}, account); err != nil {
 			return err
 		}
