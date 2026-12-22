@@ -12,19 +12,26 @@ import (
 
 // lastItems is the history as it was when this device and the server last
 // agreed: the id of each item, with a mark of what it held, its note and pin,
-// and how often it
-// had been copied. It is what a three-way merge needs to tell an item the other device deleted (it was
-// there, and is not changed here) from one this device added.
+// and how often it had been copied. It is what a three-way merge needs to tell
+// an item the other device deleted (it was there, and is not changed here)
+// from one this device added.
 //
 // Fingerprint ties it to the checkpoint in the settings: a file of another
 // checkpoint is not used, and the merge then keeps everything of both sides.
 type lastItems struct {
 	Fingerprint string              `json:"fingerprint"`
 	Items       map[string]lastItem `json:"items"`
-	// Unsure is the snapshot of an upload since then of which it is not known
-	// whether it arrived. Until the next checkpoint the items still tell what
-	// was deleted and edited, but not how often each side has copied one.
-	Unsure string `json:"unsure,omitempty"`
+	// Version ties the items to a checkpoint that waits for an upload
+	// (pendingUploadFingerprint) instead: its remote version. After a merge
+	// they are the server's items that were merged.
+	Version string `json:"version,omitempty"`
+	// Unsure says that an upload since then may have arrived. The items still
+	// tell what was deleted and edited, but not how often each side has copied
+	// one.
+	Unsure bool `json:"unsure,omitempty"`
+	// First says that the merge that waits is that of a first sync, which the
+	// limits must not cut.
+	First bool `json:"first,omitempty"`
 }
 
 type lastItem struct {
@@ -114,9 +121,32 @@ func (s *Syncer) uploadUnsure(st model.Settings, sha string) {
 		return
 	}
 	if last, ok := s.readLastItems(); ok {
-		last.Unsure = sha
+		last.Version, last.Unsure = strings.TrimSpace(sha), true
 		s.writeLastItems(last)
 	}
+}
+
+// mergedItems is what was merged from the server, for the record of a merge.
+func mergedItems(remote []model.Item, first bool) *lastItems {
+	last := lastItemsOf("", remote)
+	last.First = first
+	return &last
+}
+
+// rememberMerged writes down the server's items of the merge p, which waits
+// for its upload with the checkpoint version. Without them the file that is
+// there must not be taken for theirs.
+func (s *Syncer) rememberMerged(p pendingMergeState, version string) {
+	if p.Fingerprint != pendingUploadFingerprint {
+		return
+	}
+	if p.Remote == nil || strings.TrimSpace(version) == "" {
+		_ = os.Remove(s.lastItemsPath())
+		return
+	}
+	last := *p.Remote
+	last.Version = strings.TrimSpace(version)
+	s.writeLastItems(last)
 }
 
 func (s *Syncer) writeLastItems(last lastItems) {
@@ -160,17 +190,26 @@ func (s *Syncer) readLastItems() (lastItems, bool) {
 // known. counts says that the copies either side has made since are its own:
 // not when an upload may have carried those of this side over (Unsure).
 func (s *Syncer) agreedItems(st model.Settings) (items map[string]lastItem, counts bool) {
+	last, ok := s.agreedOf(st)
+	if !ok {
+		return nil, false
+	}
+	return last.Items, !last.Unsure
+}
+
+func (s *Syncer) agreedOf(st model.Settings) (lastItems, bool) {
 	fp := strings.TrimSpace(model.Str(st.SyncLastLocalFingerprint))
 	last, ok := s.readLastItems()
 	switch {
 	case !ok || fp == "":
-		return nil, false
+		return lastItems{}, false
 	case last.Fingerprint == fp:
-		return last.Items, true
-	case fp == pendingUploadFingerprint && last.Unsure != "" && last.Unsure == model.Str(st.SyncLastRemoteVersion):
-		return last.Items, false
+		last.Unsure, last.First = false, false
+		return last, true
+	case fp == pendingUploadFingerprint && last.Version != "" && last.Version == strings.TrimSpace(model.Str(st.SyncLastRemoteVersion)):
+		return last, true
 	}
-	return nil, false
+	return lastItems{}, false
 }
 
 // withoutGone leaves out of items the ones the other side no longer has

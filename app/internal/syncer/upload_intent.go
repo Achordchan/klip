@@ -13,8 +13,9 @@ type uploadIntent struct {
 	Account, Fingerprint, SHA string
 	Baseline                  *syncBaseline
 	// Items are those of Fingerprint: after a restart the history may have
-	// changed.
-	Items map[string]lastItem `json:",omitempty"`
+	// changed. None (an intent of an older version) is not the same as an
+	// empty history.
+	Items map[string]lastItem
 }
 
 func (s *Syncer) uploadIntentPath() string {

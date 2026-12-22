@@ -406,6 +406,9 @@ func (s *Syncer) PersistSyncState(localFingerprint string, m ManifestInfo, accou
 // The record of the merge (pending-merge.json) goes only once the state is
 // saved; until then it is what a restart recovers from.
 func (s *Syncer) persistPendingMerge(preMergeFingerprint string, basis ManifestInfo, account string) error {
+	if p, ok := s.readPendingMerge(); ok {
+		s.rememberMerged(p, basis.Version)
+	}
 	if err := s.PersistSyncState(pendingUploadFingerprint, basis, account); err != nil {
 		return err
 	}
@@ -454,6 +457,9 @@ type pendingMergeState struct {
 	// tell it then. A count or a field it changed is no proof, as the user
 	// can make the same change.
 	Added []string `json:"added,omitempty"`
+	// Remote is the server's items that were merged, for a merge that has to
+	// be uploaded: what the next merge starts from if that upload fails.
+	Remote *lastItems `json:"remote,omitempty"`
 }
 
 // maxMarks bounds the ids a record keeps: a few are proof enough.
@@ -664,6 +670,7 @@ func (s *Syncer) recoverPendingMerge(ctx context.Context, account string) error 
 	if err := s.flush(ctx); err != nil {
 		return err
 	}
+	s.rememberMerged(p, p.Version)
 	if err := s.PersistSyncState(p.Fingerprint, m, p.Account); err != nil {
 		return fmt.Errorf("recover the pending merge: %w", err)
 	}
@@ -1161,6 +1168,7 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 	oldSettings := s.settings()
 	undo := &settingsUndo{old: oldSettings, account: account, identities: data.Items}
 	var before, applied []model.Item
+	var theirsWere *lastItems // when merged
 	var moves *snapshot.AppliedPayloads
 	merged := false
 	preMerge, appliedFP := "", ""
@@ -1202,6 +1210,7 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 		fingerprint := appliedFP
 		if merged {
 			fingerprint = pendingUploadFingerprint
+			theirsWere = mergedItems(data.Items, false)
 		}
 		oldPortable := oldSettings.Portable()
 		intended := incomingSettings(data.Settings, oldSettings)
@@ -1219,6 +1228,7 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 			Applied:     appliedFP,
 			Account:     account,
 			Added:       added,
+			Remote:      theirsWere,
 		}); err != nil {
 			ap.Rollback()
 			return nil, err
@@ -1283,6 +1293,7 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 			Applied:     mutatedFP,
 			Account:     account,
 			Added:       added,
+			Remote:      theirsWere,
 		})
 	}
 	if werr != nil {
@@ -1469,8 +1480,10 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 	// Two histories that were the same once: what one side deleted since goes
 	// from the other too, and the limits hold as for any other change. (An
 	// interrupted upload is neither: its merge is finished as it began.)
+	last, known := s.agreedOf(localSettings)
 	agreed, counts := s.agreedItems(localSettings)
-	again := hasCheckpoint(localSettings) && (agreed != nil || model.Str(localSettings.SyncLastLocalFingerprint) != pendingUploadFingerprint)
+	again := hasCheckpoint(localSettings) && !last.First && (known || model.Str(localSettings.SyncLastLocalFingerprint) != pendingUploadFingerprint)
+	var theirsWere *lastItems
 	counted := agreed // what the copies of both sides are counted from
 	if !counts {
 		counted = nil
@@ -1541,6 +1554,7 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 		before = append([]model.Item(nil), current...)
 		remote.Items = withOrigin(remote.Items, current)
 		undo.identities = remote.Items
+		theirsWere = mergedItems(remote.Items, !again)
 		// What the user deleted while the snapshot was downloading is left out
 		// of it, or the merge would bring it back.
 		merge := MergeItems
@@ -1602,6 +1616,7 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 			Applied:     fp,
 			Account:     account,
 			Added:       added,
+			Remote:      theirsWere,
 		}); err != nil {
 			ap.Rollback()
 			return nil, err
@@ -1654,6 +1669,7 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 			Applied:     appliedFP,
 			Account:     account,
 			Added:       added,
+			Remote:      theirsWere,
 		})
 	}
 	if werr != nil {
@@ -1859,7 +1875,8 @@ func (s *Syncer) applySettingsFor(account string, settings model.Settings, undo 
 
 // withOrigin gives remote items without a source device the one this device
 // knows for them: a client of an older version, which has no such fields,
-// uploads the items of the others without it.
+// uploads the items of the others without it. One that was copied again since
+// may come from that client's device: it stays unknown.
 func withOrigin(remote, local []model.Item) []model.Item {
 	known := make(map[string]model.Item, len(local))
 	for _, it := range local {
@@ -1869,7 +1886,8 @@ func withOrigin(remote, local []model.Item) []model.Item {
 	}
 	out := slices.Clone(remote)
 	for i, it := range out {
-		if was, ok := known[strings.ToLower(it.ID)]; ok && it.SourceDevice == "" && it.SourceOS == "" {
+		if was, ok := known[strings.ToLower(it.ID)]; ok && it.SourceDevice == "" && it.SourceOS == "" &&
+			ticks(it.CapturedAt.Time) == ticks(was.CapturedAt.Time) {
 			out[i].SourceDevice, out[i].SourceOS = was.SourceDevice, was.SourceOS
 		}
 	}

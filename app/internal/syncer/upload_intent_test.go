@@ -20,3 +20,29 @@ func TestUploadIntentRecoversPublishedSnapshot(t *testing.T) {
 		t.Fatal("published upload not recovered")
 	}
 }
+
+// The upload of an emptied history is known to be of nothing, also after a
+// restart and a copy; an intent of an older version does not say.
+func TestUploadIntentOfAnEmptyHistory(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		srv := serveSnapshot(t, nil)
+		defer srv.Close()
+		st := signedIn(model.DefaultSettings())
+		s := unitSyncer(t, srv, st, &unitHistory{items: []model.Item{{ID: "copied since", CopyCount: 1}}})
+		fp := Fingerprint(nil)
+		v := uploadIntent{Fingerprint: fp, SHA: "receipt", Items: lastItemsOf(fp, nil).Items}
+		if older {
+			v.Items = nil
+		}
+		if err := s.writeUploadIntent(v); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.recoverUploadIntent(ManifestInfo{Version: "v1", SnapshotSHA256: "receipt"}, ""); err != nil {
+			t.Fatal(err)
+		}
+		items, counts := s.agreedItems(*st)
+		if known := items != nil; known == older || counts == older || len(items) != 0 {
+			t.Errorf("older %v: %v, %v", older, items, counts)
+		}
+	}
+}

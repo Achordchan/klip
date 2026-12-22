@@ -511,3 +511,53 @@ func TestLostAnswerIsNotCountedTwice(t *testing.T) {
 		}
 	}
 }
+
+// A merge that was applied but could not be uploaded: what the other device
+// deletes before the next try stays deleted, and the copies are counted once.
+func TestMergeThatWasNotUploaded(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		for _, mutation := range []bool{false, true} {
+			ctx, a, b, base := twoDevices(t)
+			a.hist.items = []model.Item{textItem(guid(1), "shared", base, "h-1"), textItem(guid(2), "deleted by B", base, "h-2")}
+			a.run(ctx)
+			b.run(ctx)
+			b.copyAgain("shared", base.Add(time.Minute))
+			b.run(ctx)
+
+			a.copyAgain("shared", base.Add(2*time.Minute))
+			a.hist.add(textItem(guid(3), "new from A", base.Add(2*time.Minute), "h-3"))
+			stopped, stop := context.WithCancel(ctx)
+			_, err := a.s.Run(stopped, func(p syncer.Progress) {
+				if p.Code == "export_snapshot" {
+					stop()
+				}
+			}, "test")
+			stop()
+			if err == nil || a.count("shared") != 3 {
+				t.Fatalf("err %v, A counts %d: the merge was not applied", err, a.count("shared"))
+			}
+
+			b.copyAgain("shared", base.Add(3*time.Minute))
+			b.hist.drop("deleted by B")
+			b.run(ctx)
+			if restart {
+				a.start()
+			}
+			if mutation {
+				if _, err := a.s.UploadAfterLocalMutation(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				a.run(ctx)
+			}
+			b.run(ctx)
+			for _, d := range []*device{a, b} {
+				got := d.texts()
+				slices.Sort(got)
+				if !slices.Equal(got, []string{"new from A", "shared"}) || d.count("shared") != 4 {
+					t.Errorf("restart %v, mutation %v: %s has %v, counts %d", restart, mutation, d.name, got, d.count("shared"))
+				}
+			}
+		}
+	}
+}
