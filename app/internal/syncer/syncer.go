@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ type Syncer struct {
 	// suppression may have hidden (mutateHistory); NewAuto sets it.
 	changed    func()
 	unrepaired atomic.Pointer[string]
+	first      firstChoice // the answer to a ChoiceError
 }
 
 // rootLocks are the locks of a data folder. gate serializes the operations
@@ -350,14 +352,7 @@ func (s *Syncer) Decide(manifest ManifestInfo) Decision {
 // DecideItems decides on the items the caller captured, so the fingerprint
 // and the merge baseline describe the same state.
 func (s *Syncer) DecideItems(manifest ManifestInfo, items []model.Item) Decision {
-	var latest *time.Time
-	for _, it := range items {
-		if latest == nil || it.CapturedAt.After(*latest) {
-			t := it.CapturedAt.Time
-			latest = &t
-		}
-	}
-	return Decide(manifest, Fingerprint(items), len(items), latest, s.settings())
+	return Decide(manifest, Fingerprint(items), len(items), s.settings())
 }
 
 // PersistSyncState remembers that this history and that snapshot were the
@@ -396,6 +391,9 @@ func (s *Syncer) PersistSyncState(localFingerprint string, m ManifestInfo, accou
 	})
 	if skipped {
 		return ErrSessionChanged
+	}
+	if err == nil {
+		s.rememberItems(localFingerprint)
 	}
 	return err
 }
@@ -760,6 +758,9 @@ func (s *Syncer) upload(ctx context.Context, progress func(Progress), reason, ac
 	s.timing("upload", "snapshot_source_ready", started, fmt.Sprintf("%s;items=%d", reason, len(items)))
 
 	report(progress, "export_snapshot", "导出快照", 52)
+	if s.cfg.BeforeUpload != nil {
+		s.cfg.BeforeUpload(items)
+	}
 	exp, err := snapshot.Export(ctx, s.cfg.Layout, path, items, st)
 	if err != nil {
 		return nil, fp, err
@@ -1156,6 +1157,7 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 			return nil, ErrSessionChanged
 		}
 		before = append([]model.Item(nil), current...)
+		data.Items = withOrigin(data.Items, current)
 		next := s.withoutDeleted(data.Items)
 		if expectFingerprint != "" && Fingerprint(current) != expectFingerprint {
 			// A capture arrived while the snapshot was downloading: keep it
@@ -1188,10 +1190,7 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 			fingerprint = pendingUploadFingerprint
 		}
 		oldPortable := oldSettings.Portable()
-		intended := oldPortable
-		if data.Settings != nil {
-			intended = data.Settings.Portable()
-		}
+		intended := incomingSettings(data.Settings, oldSettings)
 		if merged {
 			EnsureSettingsCanHoldItems(&intended, out)
 		}
@@ -1227,10 +1226,7 @@ func (s *Syncer) downloadAndApply(ctx context.Context, progress func(Progress), 
 	// The settings change only after the history was replaced: a failure
 	// above leaves both as they were. A snapshot without settings keeps the
 	// local ones, and a download-time merge still has to fit.
-	settings := oldSettings.Portable()
-	if data.Settings != nil {
-		settings = data.Settings.Portable()
-	}
+	settings := incomingSettings(data.Settings, oldSettings)
 	if merged {
 		// The merge added items to a history that may be at its limits: do
 		// not let ApplyLimits prune them before the upload.
@@ -1454,25 +1450,15 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 	local := s.cfg.History.Items()
 	localSettings := s.settings()
 	undo := &settingsUndo{old: localSettings, account: account}
+	// Two histories that were the same once: what one side deleted since goes
+	// from the other too, and the limits hold as for any other change. (An
+	// interrupted upload is neither: its merge is finished as it began.)
+	again := hasCheckpoint(localSettings) && model.Str(localSettings.SyncLastLocalFingerprint) != pendingUploadFingerprint
+	agreed := s.agreedItems(localSettings)
 
 	report(progress, "backup_snapshot", "backup local snapshot", 28)
-	backup, err := s.preMergeBackupPath()
+	backup, bexp, err := s.backupLocal(ctx, local, localSettings)
 	if err != nil {
-		return err
-	}
-	bexp, err := snapshot.Export(ctx, s.cfg.Layout, backup, local, localSettings)
-	if err != nil {
-		return err
-	}
-	if err := s.ensureLocalBackupBlobs(ctx, bexp); err != nil {
-		// The local history is about to be replaced: a backup that cannot be
-		// read back is not a backup, so stop before anything is changed.
-		return fmt.Errorf("pre-merge backup: %w", err)
-	}
-	if err := durable.SyncTree(backup); err != nil {
-		return err
-	}
-	if err := durable.SyncParent(backup); err != nil {
 		return err
 	}
 	s.timing("merge", "backup_snapshot", started, fmt.Sprintf("%s;path=%s;items=%d;size=%d", reason, backup, len(local), bexp.Size))
@@ -1528,6 +1514,7 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 			return nil, ErrSessionChanged
 		}
 		before = append([]model.Item(nil), current...)
+		remote.Items = withOrigin(remote.Items, current)
 		undo.identities = remote.Items
 		// What the user deleted while the snapshot was downloading is left out
 		// of it, or the merge would bring it back.
@@ -1535,8 +1522,10 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 		if !localSettings.MergeDuplicates || (remote.Settings != nil && !remote.Settings.MergeDuplicates) {
 			merge = MergeItemsKeepingDuplicates
 		}
-		merged = merge(s.withoutDeleted(withoutDeletedSince(remote.Items, local, current)), s.withoutDeleted(current))
-		if model.Str(localSettings.SyncLastLocalFingerprint) == pendingUploadFingerprint {
+		theirs := s.withoutDeleted(withoutGone(withoutDeletedSince(remote.Items, local, current), current, agreed))
+		ours := s.withoutDeleted(withoutGone(current, remote.Items, agreed))
+		merged = merge(theirs, ours)
+		if hasCheckpoint(localSettings) {
 			if !localSettings.MergeDuplicates || (remote.Settings != nil && !remote.Settings.MergeDuplicates) {
 				counts := map[string]int32{}
 				for _, side := range [][]model.Item{remote.Items, current} {
@@ -1550,7 +1539,7 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 				}
 
 			} else {
-				recountMergedSides(merged, s.withoutDeleted(withoutDeletedSince(remote.Items, local, current)), s.withoutDeleted(current))
+				recountMergedSides(merged, theirs, ours)
 			}
 		}
 		applied, ap, err := snapshot.ApplyPayloads(s.cfg.Layout, importRoot, merged, before)
@@ -1569,11 +1558,10 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 		fp := Fingerprint(applied)
 		added = markOf(before, applied)
 		oldPortable := localSettings.Portable()
-		intended := oldPortable
-		if remote.Settings != nil {
-			intended = remote.Settings.Portable()
+		intended := incomingSettings(remote.Settings, localSettings)
+		if !again {
+			EnsureSettingsCanHoldItems(&intended, applied)
 		}
-		EnsureSettingsCanHoldItems(&intended, applied)
 		if err := s.writePendingMerge(pendingMergeState{
 			OldPortable: &oldPortable, InstalledPortable: &intended,
 			Mutation:    mutation,
@@ -1605,11 +1593,10 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 	if s.accountChanged(account) {
 		return s.abandonForSession(ctx, merged, moves, undo)
 	}
-	mergedSettings := localSettings.Portable()
-	if remote.Settings != nil {
-		mergedSettings = remote.Settings.Portable()
+	mergedSettings := incomingSettings(remote.Settings, localSettings)
+	if !again {
+		EnsureSettingsCanHoldItems(&mergedSettings, merged)
 	}
-	EnsureSettingsCanHoldItems(&mergedSettings, merged)
 
 	// The limits the merged history needs are saved with it (see the
 	// download).
@@ -1841,6 +1828,37 @@ func (s *Syncer) applySettingsFor(account string, settings model.Settings, undo 
 	}
 	_, removed := s.cfg.History.ApplyLimitsAndSnapshot(s.settings())
 	return removedSet(removed), err
+}
+
+// withOrigin gives remote items without a source device the one this device
+// knows for them: a client of an older version, which has no such fields,
+// uploads the items of the others without it.
+func withOrigin(remote, local []model.Item) []model.Item {
+	known := make(map[string]model.Item, len(local))
+	for _, it := range local {
+		if it.SourceDevice != "" || it.SourceOS != "" {
+			known[strings.ToLower(it.ID)] = it
+		}
+	}
+	out := slices.Clone(remote)
+	for i, it := range out {
+		if was, ok := known[strings.ToLower(it.ID)]; ok && it.SourceDevice == "" && it.SourceOS == "" {
+			out[i].SourceDevice, out[i].SourceOS = was.SourceDevice, was.SourceOS
+		}
+	}
+	return out
+}
+
+// incomingSettings is the settings to take over from a snapshot: its own,
+// except those that are about the device, which stay as they are here. A
+// snapshot without settings changes none.
+func incomingSettings(remote *model.Settings, local model.Settings) model.Settings {
+	if remote == nil {
+		return local.Portable()
+	}
+	p := remote.Portable()
+	p.KeepDevice(local)
+	return p
 }
 
 // abandonForSession undoes a download or a merge whose session ended before
@@ -2582,7 +2600,8 @@ func (s *Syncer) tempSnapshotPath() (string, error) {
 	return filepath.Join(dir, "snapshot-"+guidN()+".sqlite"), nil
 }
 
-func (s *Syncer) preMergeBackupPath() (string, error) {
+// backupPath is the name of a new backup; kind says of what.
+func (s *Syncer) backupPath(kind string) (string, error) {
 	dir := filepath.Join(s.cfg.Layout.Root, "sync", "backups")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -2591,7 +2610,7 @@ func (s *Syncer) preMergeBackupPath() (string, error) {
 	// ".000" is the milliseconds of the layout, not literal text. The guid
 	// keeps two backups of the same millisecond apart; Export deletes a file
 	// that is already there.
-	name := "pre-merge-" + s.cfg.Now().Format("20060102-150405.000") + "-" + guidN()[:8] + ".sqlite"
+	name := kind + "-" + s.cfg.Now().Format("20060102-150405.000") + "-" + guidN()[:8] + ".sqlite"
 	return filepath.Join(dir, name), nil
 }
 

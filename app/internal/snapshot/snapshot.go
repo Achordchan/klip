@@ -23,6 +23,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"klip/internal/appicon"
 	"klip/internal/durable"
 	"klip/internal/model"
 	"klip/internal/paths"
@@ -80,6 +81,17 @@ CREATE TABLE item_files (
   sizeBytes INTEGER,
   bytes BLOB,
   PRIMARY KEY(itemId, idx)
+);
+`
+
+// ddlSince is what came after the C# client. Older clients read the columns
+// they know by name, and do not see these.
+const ddlSince = `
+ALTER TABLE items ADD COLUMN sourceDevice TEXT;
+ALTER TABLE items ADD COLUMN sourceOS TEXT;
+CREATE TABLE app_icons (
+  path TEXT PRIMARY KEY,
+  png BLOB NOT NULL
 );
 `
 
@@ -163,7 +175,7 @@ func writeDB(ctx context.Context, l paths.Layout, path string, items []model.Ite
 
 	// The plugin runs one statement at a time, so the script is cut into
 	// its statements. The PRAGMAs only tune how the file is written.
-	for _, stmt := range splitStatements(ddl) {
+	for _, stmt := range splitStatements(ddl + ddlSince) {
 		if _, err := db.Execute(ctx, stmt); err != nil {
 			return fmt.Errorf("snapshot: %q: %w", firstLine(stmt), err)
 		}
@@ -178,6 +190,11 @@ func writeDB(ctx context.Context, l paths.Layout, path string, items []model.Ite
 		return err
 	}
 	stmts = append(stmts, itemStmts...)
+	for _, app := range appicon.Apps(items) {
+		if png := appicon.Read(l, app); png != nil {
+			stmts = append(stmts, sqlite.Statement{SQL: "INSERT INTO app_icons(path, png) VALUES (?, ?)", Args: []any{app, png}})
+		}
+	}
 
 	// One transaction: the file is complete or Export fails.
 	if _, err := db.Transaction(ctx, stmts); err != nil {
@@ -234,11 +251,11 @@ func itemStatements(ctx context.Context, l paths.Layout, items []model.Item, blo
 		stmts = append(stmts, sqlite.Statement{SQL: `
 INSERT OR REPLACE INTO items(
   position, id, kind, capturedAt, approxBytes, text, filePathsJson, pinned, copyCount,
-  firstCapturedAt, note, contentHash, sourceAppName, sourceAppPath
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  firstCapturedAt, note, contentHash, sourceAppName, sourceAppPath, sourceDevice, sourceOS
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{position, id, int(it.Kind), model.FormatO(it.CapturedAt.Time), it.ApproxBytes,
 				nullable(it.Text), filePathsJSON, boolInt(it.Pinned), it.CopyCount, firstCaptured,
-				nullable(it.Note), nullable(it.ContentHash), nullable(it.SourceAppName), nullable(it.SourceAppPath)}})
+				nullable(it.Note), nullable(it.ContentHash), nullable(it.SourceAppName), nullable(it.SourceAppPath), it.SourceDevice, it.SourceOS}})
 
 		var err error
 		switch it.Kind {
@@ -524,6 +541,20 @@ func Read(ctx context.Context, l paths.Layout, snapshotPath string, ensure Ensur
 	return res, applied, nil
 }
 
+// Count is how many items a snapshot has.
+func Count(ctx context.Context, snapshotPath string) (int, error) {
+	db, err := openSnapshot(ctx, snapshotPath, sqlite.OpenOptions{ReadOnly: true})
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	rows, err := db.Query(ctx, "SELECT COUNT(*) FROM items")
+	if err != nil {
+		return 0, err
+	}
+	return int(cellInt(first(rows), 0)), nil
+}
+
 // ReadDetached reads a snapshot like Read, but writes its payloads under
 // root (a folder of the caller's) instead of the data folders, and the items
 // point there. It is for a merge: which payloads are wanted is known only
@@ -563,6 +594,9 @@ func read(ctx context.Context, l paths.Layout, stagingRoot, imagesDir, filesDir,
 	settingsJSON := cellString(first(settingsRows), 0)
 	items, err := readItems(ctx, db)
 	if err != nil {
+		return ReadResult{}, err
+	}
+	if err := readIcons(ctx, l, db, items); err != nil {
 		return ReadResult{}, err
 	}
 
@@ -1164,10 +1198,44 @@ func within(base, p string) bool {
 	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// has says that a query for a count gives n.
+func has(ctx context.Context, db *sqlite.DB, query string, n int64) (bool, error) {
+	rows, err := db.Query(ctx, query)
+	if err != nil {
+		return false, err
+	}
+	return cellInt(first(rows), 0) == n, nil
+}
+
+// readIcons keeps the icons a snapshot brings for its items. A snapshot of
+// an older client has none.
+func readIcons(ctx context.Context, l paths.Layout, db *sqlite.DB, items []model.Item) error {
+	if ok, err := has(ctx, db, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_icons'", 1); err != nil || !ok {
+		return err
+	}
+	for _, app := range appicon.Apps(items) {
+		if appicon.Read(l, app) != nil {
+			continue
+		}
+		rows, err := db.Query(ctx, "SELECT png FROM app_icons WHERE path = ?", app)
+		if err != nil {
+			return err
+		}
+		appicon.Add(l, app, cellBytes(first(rows), 0))
+	}
+	return nil
+}
+
 func readItems(ctx context.Context, db *sqlite.DB) ([]model.Item, error) {
+	origin := "NULL, NULL"
+	if ok, err := has(ctx, db, "SELECT COUNT(*) FROM pragma_table_info('items') WHERE name IN ('sourceDevice', 'sourceOS')", 2); err != nil {
+		return nil, err
+	} else if ok {
+		origin = "sourceDevice, sourceOS"
+	}
 	rows, err := db.Query(ctx, `
 SELECT position, id, kind, capturedAt, approxBytes, text, filePathsJson, pinned, copyCount,
-       firstCapturedAt, note, contentHash, sourceAppName, sourceAppPath
+       firstCapturedAt, note, contentHash, sourceAppName, sourceAppPath, `+origin+`
 FROM items
 ORDER BY position ASC`)
 	if err != nil {
@@ -1196,6 +1264,8 @@ ORDER BY position ASC`)
 			ContentHash:   cellStringPtr(r, 11),
 			SourceAppName: cellStringPtr(r, 12),
 			SourceAppPath: cellStringPtr(r, 13),
+			SourceDevice:  cellString(r, 14),
+			SourceOS:      cellString(r, 15),
 		}
 		if f := cellStringPtr(r, 9); f != nil {
 			t, err := model.ParseTime(*f)

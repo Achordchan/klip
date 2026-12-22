@@ -28,7 +28,10 @@ func (mg *Manager) loadIcon(path string) {
 			if mg.icons == nil {
 				mg.icons = make(map[string]*ui.Bitmap)
 			}
-			mg.icons[path] = icon
+			if icon != nil {
+				// None now is not none for ever: the next sync may bring it.
+				mg.icons[path] = icon
+			}
 			if m := mg.model; m != nil {
 				if current := mg.iconPath; current == path {
 					if mg.win != nil {

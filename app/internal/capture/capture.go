@@ -75,6 +75,8 @@ type Service struct {
 	Clipboard    Clipboard
 	// ForegroundApp says which program is in front, or nil. May be nil.
 	ForegroundApp func() *AppIdentity
+	// Device is the name of this computer; may be nil.
+	Device func() string
 
 	CaptureText         bool
 	CaptureImages       bool
@@ -414,6 +416,9 @@ func (s *Service) capture(ctx context.Context, expected *uint64) error {
 		it.CapturedAt, it.FirstCapturedAt = now, &now
 		if app != nil {
 			it.SourceAppName, it.SourceAppPath = &app.Name, &app.Path
+		}
+		if s.Device != nil {
+			it.SourceDevice, it.SourceOS = s.Device(), runtime.GOOS
 		}
 		s.History.Add(it)
 		s.took.Store(true)

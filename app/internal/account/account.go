@@ -285,8 +285,8 @@ func (s *Service) SignOut() Result {
 }
 
 // EnsureAccessToken is EnsureAccessTokenAsync: a token that is still good is
-// checked with the server (a refused one signs the user out), else the
-// refresh token is used. "" means signed out.
+// checked with the server; one that is refused or has run out is renewed with
+// the refresh token, whose refusal signs the user out. "" means signed out.
 func (s *Service) EnsureAccessToken(ctx context.Context) (string, error) {
 	// One refresh at a time, the background sessions included; what the
 	// other one stored is looked at after the wait.
@@ -319,11 +319,14 @@ func (s *Service) EnsureAccessToken(ctx context.Context) (string, error) {
 			}
 			return access, nil
 		}
-		s.clearSession(model.Str(cur.AuthRefreshToken), access)
-		return "", nil
+		// The access token alone is turned down (a clock that is off, a key
+		// that changed): the refresh token says whether the login is over.
 	}
 	refresh := strings.TrimSpace(model.Str(cur.AuthRefreshToken))
 	if refresh == "" {
+		if access != "" && cur.AuthExpiresAtUnixMs > s.now().UnixMilli()+30_000 {
+			s.clearSession("", access) // turned down above, with nothing to renew it
+		}
 		return "", nil
 	}
 	t, err := s.Client.Refresh(ctx, refresh)
@@ -332,7 +335,7 @@ func (s *Service) EnsureAccessToken(ctx context.Context) (string, error) {
 			return "", ctx.Err()
 		}
 		var ae *syncclient.APIError
-		if !errors.As(err, &ae) || !refused(ae.StatusCode) {
+		if !errors.As(err, &ae) || !syncclient.RefreshRejected(ae) {
 			// No answer, or a server that is busy or failing (5xx, 429):
 			// not a reason to sign out.
 			return "", err
@@ -370,12 +373,6 @@ func (s *Service) EnsureAccessToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("登录已续期，但无法保存设置，重启后可能需要重新登录: %w", saveErr)
 	}
 	return issued, nil // not read again: the user may be somebody else by now
-}
-
-// refused says whether an HTTP status is the server turning the token down
-// (as against being unwell).
-func refused(status int) bool {
-	return status == 400 || status == 401 || status == 403
 }
 
 // clearSession signs out, but only the session that was found wanting: if the

@@ -24,7 +24,7 @@
 | 账号表 | SQLite，5 张表 | D1，同样 5 张表，`users` 多一列 `storage_bytes` | 原样导入 |
 | 密码哈希 | ASP.NET 格式 PBKDF2（`0x01\|prf\|iter\|salt\|subkey`，base64） | 同一格式（`server/src/crypto.ts`） | 直接导入，用户不用改密码 |
 | 访问令牌 | HS256 JWT，`iss=maccy-self-hosted`、`aud=maccy-client`，2 小时 | 相同的 iss/aud | **CF 的 `AUTH_SIGNING_KEY` 设成旧 `.env` 里的值**，已登录的人不掉线 |
-| 刷新令牌 | 库里存 sha256 hex，30 天 | 同样存 sha256 hex | 导入未过期的，客户端照常续期 |
+| 刷新令牌 | 库里存 sha256 hex，30 天 | 同样存 sha256 hex，180 天，每次续期重新算起 | 导入未过期的，客户端照常续期 |
 | 快照 | `<user>/snapshot.sqlite` + `manifest.json`，旧版本在 `backups/` | R2 `snapshots/<版本>.sqlite`，用户的 Durable Object 里登记当前版本和备份 | 不能直接拷文件，要通过导入接口登记 |
 | blob | `<user>/blobs/xx/yy/<sha>.blob` | R2 `blobs/xx/<sha>.blob`，DO 里登记大小，用于计算用量 | 同上 |
 | 快照版本号 | 服务端生成 | 服务端生成（毫秒时间） | 导入时要能**指定原版本号** |

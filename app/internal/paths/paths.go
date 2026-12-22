@@ -57,6 +57,9 @@ func (l Layout) Images() string   { return filepath.Join(l.Root, "images") }
 func (l Layout) Files() string    { return filepath.Join(l.Root, "files") }
 func (l Layout) Blobs() string    { return filepath.Join(l.Root, "blobs") }
 
+// Icons holds the icons of the programs items came from (package appicon).
+func (l Layout) Icons() string { return filepath.Join(l.Root, "icons") }
+
 // BlobPath is where a blob with this SHA-256 lives locally:
 // blobs/aa/bb/<sha>.blob, the hash in lower case. Anything that is not a
 // SHA-256 has no path: a hash in a crafted snapshot must not become one.

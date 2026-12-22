@@ -2,7 +2,10 @@
 
 export const TOKEN_LEEWAY_SECONDS = 30;
 export const ACCESS_TOKEN_HOURS = 2;
-export const REFRESH_TOKEN_DAYS = 30;
+/** 每次续期都重新算起：一直在用的设备不会掉登录。 */
+export const REFRESH_TOKEN_DAYS = 180;
+/** 换过的旧刷新令牌还能再换多久（见 db.ts 的 rotateRefreshToken）。 */
+export const REFRESH_GRACE_DAYS = 30;
 export const ADMIN_TOKEN_HOURS = 12;
 export const ADMIN_AUDIENCE = "maccy-admin";
 export const PASSWORD_CODE_DIGITS = 6;

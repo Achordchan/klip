@@ -1,0 +1,207 @@
+package syncer
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"klip/internal/durable"
+	"klip/internal/model"
+	"klip/internal/snapshot"
+)
+
+// FirstSync is what the user wants of the first sync with an account when
+// this device and the server both have a history.
+type FirstSync int
+
+const (
+	// FirstSyncAsk is no choice yet.
+	FirstSyncAsk FirstSync = iota
+	// FirstSyncMerge keeps the items of both sides.
+	FirstSyncMerge
+	// FirstSyncUseCloud puts the server's history in the place of the local one.
+	FirstSyncUseCloud
+	// FirstSyncUseLocal puts the local history in the place of the server's.
+	FirstSyncUseLocal
+)
+
+// ChoiceError ends a sync that needs the user's choice (Config.AskFirstSync):
+// nothing was changed on either side. ChooseFirstSync answers it.
+type ChoiceError struct {
+	Account string
+	// Local and Cloud are how many items each side has.
+	Local, Cloud int
+	// CloudAt is when the server's history was last changed; it may be nil.
+	CloudAt *time.Time
+}
+
+func (e *ChoiceError) Error() string { return "the first sync needs a choice" }
+
+// firstChoice is the user's answer, for as long as the sync it is for has
+// not gone through. It is not kept on disk: after a restart the question is
+// asked again.
+type firstChoice struct {
+	mu      sync.Mutex
+	account string
+	choice  FirstSync
+}
+
+// ChooseFirstSync answers a ChoiceError for its account: the next Run does it.
+func (s *Syncer) ChooseFirstSync(account string, c FirstSync) {
+	s.first.mu.Lock()
+	defer s.first.mu.Unlock()
+	s.first.account, s.first.choice = account, c
+}
+
+func (s *Syncer) firstChoiceFor(account string) FirstSync {
+	s.first.mu.Lock()
+	defer s.first.mu.Unlock()
+	if !strings.EqualFold(s.first.account, account) {
+		return FirstSyncAsk
+	}
+	return s.first.choice
+}
+
+// firstSync turns the merge of a first sync into what the user chose, after a
+// backup of the side that is about to be replaced, or asks for the choice.
+//
+// An upload that was interrupted leaves a state that asks for a merge
+// (pending_upload_remote_changed): while the choice stands it is that one that
+// is tried again.
+func (s *Syncer) firstSync(ctx context.Context, d Decision, local []model.Item, account string) (Decision, error) {
+	choice := s.firstChoiceFor(account)
+	if d.Direction != Merge || (d.Reason != "first_sync_merge" && choice == FirstSyncAsk) {
+		return d, nil
+	}
+	switch choice {
+	case FirstSyncUseCloud:
+		s.gate.Lock()
+		defer s.gate.Unlock()
+		if _, _, err := s.backupLocal(ctx, local, s.settings()); err != nil {
+			return d, err
+		}
+		d.Direction, d.Reason = Download, "first_sync_use_cloud"
+	case FirstSyncUseLocal:
+		if err := s.backupCloud(ctx, account); err != nil {
+			return d, fmt.Errorf("back up the cloud history: %w", err)
+		}
+		d.Direction, d.Reason = Upload, "first_sync_use_local"
+	case FirstSyncAsk:
+		if !s.cfg.AskFirstSync {
+			return d, nil
+		}
+		n, err := s.cloudCount(ctx, account)
+		if err != nil {
+			return d, err
+		}
+		if n > 0 {
+			return d, &ChoiceError{Account: account, Local: len(local), Cloud: n, CloudAt: d.Manifest.UpdatedAt}
+		}
+	}
+	return d, nil
+}
+
+// cloudCount is how many items the server's history has.
+func (s *Syncer) cloudCount(ctx context.Context, account string) (int, error) {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	token, err := s.connection(ctx)
+	if err != nil {
+		return 0, err
+	}
+	path, err := s.tempSnapshotPath()
+	if err != nil {
+		return 0, err
+	}
+	defer tryDelete(path)
+	if _, err := s.downloadSnapshot(ctx, token, path, account); err != nil {
+		return 0, err
+	}
+	return snapshot.Count(ctx, path)
+}
+
+// backupLocal writes the local history to a snapshot in the backups folder,
+// with everything it takes to read it back.
+func (s *Syncer) backupLocal(ctx context.Context, items []model.Item, st model.Settings) (string, snapshot.ExportResult, error) {
+	path, err := s.backupPath("pre-merge")
+	if err != nil {
+		return "", snapshot.ExportResult{}, err
+	}
+	exp, err := snapshot.Export(ctx, s.cfg.Layout, path, items, st)
+	if err != nil {
+		return "", exp, err
+	}
+	if err := s.ensureLocalBackupBlobs(ctx, exp); err != nil {
+		// The local history is about to be replaced: a backup that cannot be
+		// read back is not a backup, so stop before anything is changed.
+		return "", exp, fmt.Errorf("pre-merge backup: %w", err)
+	}
+	if err := durable.SyncTree(path); err != nil {
+		return "", exp, err
+	}
+	return path, exp, durable.SyncParent(path)
+}
+
+// backupCloud keeps the server's snapshot in the backups folder and its
+// pictures and files in the blob store. Reading it whole is the proof that it
+// can be read back.
+func (s *Syncer) backupCloud(ctx context.Context, account string) error {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	token, err := s.connection(ctx)
+	if err != nil {
+		return err
+	}
+	path, err := s.backupPath("pre-replace-cloud")
+	if err != nil {
+		return err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			tryDelete(path)
+		}
+	}()
+	if token, err = s.downloadSnapshot(ctx, token, path, account); err != nil {
+		return err
+	}
+	root := filepath.Join(s.cfg.Layout.Root, ".backup-"+guidN())
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	defer os.RemoveAll(root)
+	if _, err := snapshot.ReadDetached(ctx, s.cfg.Layout, root, path, s.ensureBlob(ctx, &token, account)); err != nil {
+		return err
+	}
+	if err := durable.SyncTree(path); err != nil {
+		return err
+	}
+	if err := durable.SyncParent(path); err != nil {
+		return err
+	}
+	keep = true
+	return nil
+}
+
+// ReleaseAccount lets the account signed in now sync this folder when the one
+// it was bound to has left: a sign-in to another account drops the
+// checkpoints, and only then is there nothing of the old one left that could
+// be taken for the new one's. Its first sync is a first sync like any other.
+func (s *Syncer) ReleaseAccount() error {
+	s.workflow.Lock()
+	defer s.workflow.Unlock()
+	st := s.settings()
+	account, bound := s.currentAccount(), s.boundAccount()
+	if account == "" || bound == "" || strings.EqualFold(account, bound) ||
+		model.Str(st.SyncLastLocalFingerprint) != "" || model.Str(st.SyncLastRemoteVersion) != "" {
+		return nil
+	}
+	if err := os.Remove(s.accountFile()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}

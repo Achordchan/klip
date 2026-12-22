@@ -98,13 +98,8 @@ func SystemIcon(path string) *ui.Bitmap {
 	iconMu.Unlock()
 
 	var bm *ui.Bitmap
-	if _, err := os.Stat(path); err == nil {
-		if img := shellIcon(path); img != nil {
-			var buf bytes.Buffer
-			if png.Encode(&buf, img) == nil {
-				bm, _ = ui.DecodeBitmap(buf.Bytes())
-			}
-		}
+	if b := SystemIconPNG(path); b != nil {
+		bm, _ = ui.DecodeBitmap(b)
 	}
 	iconMu.Lock()
 	if len(iconCache) >= iconCacheMax {
@@ -113,6 +108,22 @@ func SystemIcon(path string) *ui.Bitmap {
 	iconCache[key] = bm
 	iconMu.Unlock()
 	return bm
+}
+
+// SystemIconPNG is the icon of SystemIcon as a PNG, not cached.
+func SystemIconPNG(path string) []byte {
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	img := shellIcon(path)
+	if img == nil {
+		return nil
+	}
+	var buf bytes.Buffer
+	if png.Encode(&buf, img) != nil {
+		return nil
+	}
+	return buf.Bytes()
 }
 
 // iconCacheMax is how many icons are kept.

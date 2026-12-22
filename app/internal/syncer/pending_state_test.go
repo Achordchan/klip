@@ -14,7 +14,7 @@ func TestPendingFingerprintSurvivesRevertingHistory(t *testing.T) {
 	st.SyncLastLocalFingerprint = model.Ptr(pendingUploadFingerprint)
 	st.SyncLastRemoteVersion = model.Ptr("v1")
 	now := time.Now()
-	d := Decide(ManifestInfo{Version: "v1", UpdatedAt: &now}, Fingerprint(before), len(before), &now, st)
+	d := Decide(ManifestInfo{Version: "v1", UpdatedAt: &now}, Fingerprint(before), len(before), st)
 	if d.Direction != Upload {
 		t.Fatalf("reverted history must upload: %+v", d)
 	}

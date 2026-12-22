@@ -98,7 +98,7 @@ func (s *Session) Refresh(ctx context.Context) (bool, error) {
 			return false, ctx.Err()
 		}
 		var ae *APIError
-		if !errors.As(err, &ae) || !refreshRejected(ae) {
+		if !errors.As(err, &ae) || !RefreshRejected(ae) {
 			return false, err // no answer, or a server that is unwell: keep the tokens
 		}
 		_ = s.Settings.Update(func(m *model.Settings) {
@@ -154,11 +154,17 @@ func sameRefreshToken(m *model.Settings, refresh string) bool {
 	return strings.TrimSpace(model.Str(m.AuthRefreshToken)) == refresh
 }
 
-// refreshRejected says the server refused the refresh token itself: 400 for
+// RefreshRejected says the server refused the refresh token itself: 400 for
 // a malformed one, 401 for an unknown, revoked or expired one. Anything else
-// (429, 5xx, a proxy error) is temporary and must not sign the user out.
-func refreshRejected(e *APIError) bool {
-	return e.StatusCode == 400 || e.StatusCode == 401
+// (429, 5xx, a proxy error) is temporary and must not sign the user out; nor
+// must a 400 or 401 that is not the server's own JSON, as the page of a proxy
+// or of a network that wants a sign-in.
+func RefreshRejected(e *APIError) bool {
+	if e.StatusCode != 400 && e.StatusCode != 401 {
+		return false
+	}
+	obj := decodeObject([]byte(e.Body))
+	return scalarString(obj["error"]) != "" || scalarString(obj["detail"]) != ""
 }
 
 var refreshSem = make(chan struct{}, 1)

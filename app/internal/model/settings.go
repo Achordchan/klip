@@ -255,3 +255,12 @@ func (s *Settings) CopyPortable(src Settings) {
 	s.ShelfEnabled = src.ShelfEnabled
 	s.ShelfTriggerModifier = src.ShelfTriggerModifier
 }
+
+// KeepDevice puts back local's value of the settings that are about the
+// device and not about the history: a snapshot carries them (older clients
+// read and write them), but another device's choice is not this one's.
+func (s *Settings) KeepDevice(local Settings) {
+	s.StartWithWindows = local.StartWithWindows
+	s.ShelfEnabled = local.ShelfEnabled
+	s.ShelfTriggerModifier = local.ShelfTriggerModifier
+}

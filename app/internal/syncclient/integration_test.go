@@ -75,10 +75,15 @@ func TestAgainstTheRealServer(t *testing.T) {
 		t.Errorf("me with a bad token: %q", e)
 	}
 
-	// Refresh gives new tokens and revokes the old refresh token.
+	// Refresh gives new tokens; the old refresh token is over once the new
+	// one was used (until then the answer may have been lost, see
+	// TestRefreshTokenWorksAgainWhenTheAnswerWasLost).
 	next, err := c.Refresh(ctx, tok.RefreshToken)
 	if err != nil || next.AccessToken == "" || next.RefreshToken == tok.RefreshToken {
 		t.Fatalf("refresh: %+v %v", next, err)
+	}
+	if next, err = c.Refresh(ctx, next.RefreshToken); err != nil {
+		t.Fatalf("refresh again: %v", err)
 	}
 	if _, err := c.Refresh(ctx, tok.RefreshToken); statusOf(err) != 401 {
 		t.Errorf("a used refresh token: %v", err)

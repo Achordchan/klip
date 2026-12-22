@@ -19,7 +19,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"klip/internal/aboutwin"
+	"klip/internal/account"
 	"klip/internal/app"
+	"klip/internal/appicon"
 	"klip/internal/hotkey"
 	"klip/internal/model"
 	"klip/internal/panel"
@@ -45,16 +47,22 @@ var trayIcon []byte
 //go:embed tray.png
 var trayTemplate []byte
 
-// appIcon is the icon of the program an item came from, for the preview.
-// Windows asks the shell, as the shelf does. Elsewhere the path is that of
-// the program's bundle and the icon is the one Finder shows; nil when there
-// is none. It is drawn at 18 points, so 36 pixels keeps it sharp on Retina.
-func appIcon(path string) *ui.Bitmap {
+// appIcon is the icon of the program an item came from, for the preview: that
+// of this computer, or, for a program it does not have, the one that came with
+// the sync. nil when there is none.
+func (p *program) appIcon(path string) *ui.Bitmap {
 	if runtime.GOOS == "windows" {
-		return shelfwin.SystemIcon(path)
+		if bm := shelfwin.SystemIcon(path); bm != nil {
+			return bm
+		}
+	} else if bm := bitmapOf(appIconPNG(path)); bm != nil {
+		return bm
 	}
-	png, err := mygo.Shell.FileIcon(path, 36)
-	if err != nil {
+	return bitmapOf(appicon.Read(p.layout, path))
+}
+
+func bitmapOf(png []byte) *ui.Bitmap {
+	if png == nil {
 		return nil
 	}
 	bm, err := ui.DecodeBitmap(png)
@@ -62,6 +70,24 @@ func appIcon(path string) *ui.Bitmap {
 		return nil
 	}
 	return bm
+}
+
+// appIconPNG is the icon this computer shows for a program. Windows asks the
+// shell, as the shelf does. Elsewhere the path is that of the program's bundle
+// and the icon is the one Finder shows. It is drawn at 18 points, so 36 pixels
+// keeps it sharp on Retina.
+func appIconPNG(path string) []byte {
+	if runtime.GOOS == "windows" {
+		return shelfwin.SystemIconPNG(path)
+	}
+	if _, err := os.Stat(path); err != nil || !filepath.IsAbs(path) {
+		return nil // a program of another computer
+	}
+	png, err := mygo.Shell.FileIcon(path, 36)
+	if err != nil {
+		return nil
+	}
+	return png
 }
 
 type program struct {
@@ -153,6 +179,10 @@ func main() {
 	}
 }
 
+func (p *program) here() previewwin.Here {
+	return previewwin.Here{Device: platform.DeviceName(), OS: runtime.GOOS, Synced: account.SignedIn(p.app.Settings.Get(), time.Now())}
+}
+
 func (p *program) ready() {
 	layout, err := paths.Current()
 	if err != nil {
@@ -170,6 +200,8 @@ func (p *program) ready() {
 			p.redraw()
 			p.gateMandatory()
 		},
+		ChooseSync: p.chooseSync,
+		AppIcon:    appIconPNG,
 		Toast: func(msg string) {
 			// Called from the goroutine of a sync; the model belongs to the UI
 			// thread. Not waited for: the sync must not hang on a thread that
@@ -199,7 +231,7 @@ func (p *program) ready() {
 	// while it was not running, and make the ones the list has not got yet.
 	time.AfterFunc(5*time.Second, p.model.TidyThumbnails)
 	p.about = &aboutwin.Manager{Version: host{p}.Version(), Quitting: p.quitting.Load}
-	p.preview = &previewwin.Manager{Decode: panel.ScaledBitmap, IconOf: appIcon, Left: func() { p.win.Update(p.model.PreviewLeft) }, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
+	p.preview = &previewwin.Manager{Decode: panel.ScaledBitmap, IconOf: p.appIcon, Here: p.here, Left: func() { p.win.Update(p.model.PreviewLeft) }, Quitting: p.quitting.Load, Hidden: p.previewHidden, Blurred: p.checkFocusSoon}
 
 	// The window of the .NET client: 360x620, a bare rounded box.
 	p.win = mygo.NewWindow(mygo.WindowOptions{
