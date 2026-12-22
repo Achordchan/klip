@@ -1463,7 +1463,12 @@ func (s *Syncer) mergeAndApply(ctx context.Context, basis ManifestInfo, preMerge
 	agreed := s.agreedItems(localSettings)
 
 	report(progress, "backup_snapshot", "backup local snapshot", 28)
-	backup, bexp, err := s.backupLocal(ctx, local, localSettings)
+	kind := "pre-merge"
+	if hasCheckpoint(localSettings) {
+		kind = routineMerge
+		defer s.pruneRoutineBackups()
+	}
+	backup, bexp, err := s.backupLocal(ctx, local, localSettings, kind)
 	if err != nil {
 		return err
 	}
@@ -2164,8 +2169,8 @@ func withoutDeletedSince(remote, then, now []model.Item) []model.Item {
 
 // MergeForDownload merges a downloaded history with the local one when a
 // capture arrived during the download. Unlike a first merge, the two sides
-// share a synchronized baseline, so the copy count of an item both sides have
-// is the larger one, not the sum.
+// share a synchronized baseline: the copies either side made since add up.
+// Without one (nil) the copy count of an item both sides have is the larger.
 func MergeForDownload(remote, local, baseline []model.Item) []model.Item {
 	localByID := make(map[string]model.Item, len(local))
 	localIDs := make(map[string]bool, len(local))
@@ -2214,6 +2219,10 @@ func MergeForDownload(remote, local, baseline []model.Item) []model.Item {
 		}
 	}
 
+	var shared map[string]lastItem // nil without a baseline
+	if baseline != nil {
+		shared = lastItemsOf("", baseline).Items
+	}
 	merged := MergeItems(filteredRemote, filteredLocal)
 	localByID = make(map[string]model.Item, len(filteredLocal))
 	for _, it := range filteredLocal {
@@ -2223,7 +2232,7 @@ func MergeForDownload(remote, local, baseline []model.Item) []model.Item {
 	for _, it := range filteredRemote {
 		remoteByID[strings.ToLower(it.ID)] = it
 	}
-	recountMergedSides(merged, filteredRemote, filteredLocal, nil)
+	recountMergedSides(merged, filteredRemote, filteredLocal, shared)
 
 	// A field the user changed during the download keeps the local value; an
 	// unchanged field takes the downloaded value (which may be a remote edit).

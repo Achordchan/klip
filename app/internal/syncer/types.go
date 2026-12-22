@@ -32,6 +32,9 @@ var (
 	// ErrCloudGone says the cloud's history, which the user chose to use, is
 	// no longer there. Nothing was changed.
 	ErrCloudGone = errors.New("the chosen cloud history is gone")
+	// ErrLocalGone says the local history, which the user chose to put in the
+	// cloud's place, is empty by now. Nothing was changed.
+	ErrLocalGone = errors.New("the chosen local history is gone")
 	// ErrNoFlush says a download or a merge was asked of a Syncer that
 	// cannot save the history: it would record as saved a history that is
 	// not, and delete the files the saved one still names.

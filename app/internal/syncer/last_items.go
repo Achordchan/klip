@@ -61,10 +61,18 @@ func (s *Syncer) notedItems(fp string) (lastItems, bool) {
 }
 
 // itemMark tells whether an item changed. The paths of a file item are left
-// out: each device has its own for the same files.
+// out: each device has its own for the same files. What a merge fills in
+// (mergeDuplicate, countOfBoth) is no change either.
 func itemMark(it model.Item) string {
 	it.ID = strings.ToLower(it.ID)
 	it.FilePaths = nil
+	if it.FirstCapturedAt == nil {
+		it.FirstCapturedAt = &it.CapturedAt
+	}
+	it.CopyCount = max(1, it.CopyCount)
+	if strings.TrimSpace(model.Str(it.Note)) == "" {
+		it.Note = nil
+	}
 	return fingerprint([]model.Item{it}, false)[:16]
 }
 

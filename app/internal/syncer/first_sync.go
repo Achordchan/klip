@@ -100,6 +100,11 @@ func (s *Syncer) firstSync(ctx context.Context, d Decision, local []model.Item, 
 		s.ForgetFirstSync()
 		return d, ErrCloudGone
 	}
+	if d.Direction == Download && choice == FirstSyncUseLocal {
+		// The other way round: there is no local history any more.
+		s.ForgetFirstSync()
+		return d, ErrLocalGone
+	}
 	if d.Reason != "first_sync_merge" && (d.Reason != "pending_upload_remote_changed" || choice != FirstSyncUseLocal) {
 		return d, nil
 	}
@@ -107,7 +112,7 @@ func (s *Syncer) firstSync(ctx context.Context, d Decision, local []model.Item, 
 	case FirstSyncUseCloud:
 		s.gate.Lock()
 		defer s.gate.Unlock()
-		if _, _, err := s.backupLocal(ctx, local, s.settings()); err != nil {
+		if _, _, err := s.backupLocal(ctx, local, s.settings(), "pre-merge"); err != nil {
 			return d, err
 		}
 		d.Direction, d.Reason = Download, "first_sync_use_cloud"
@@ -155,8 +160,8 @@ func (s *Syncer) cloudCount(ctx context.Context, account string) (int, error) {
 
 // backupLocal writes the local history to a snapshot in the backups folder,
 // with everything it takes to read it back.
-func (s *Syncer) backupLocal(ctx context.Context, items []model.Item, st model.Settings) (string, snapshot.ExportResult, error) {
-	path, err := s.backupPath("pre-merge")
+func (s *Syncer) backupLocal(ctx context.Context, items []model.Item, st model.Settings, kind string) (string, snapshot.ExportResult, error) {
+	path, err := s.backupPath(kind)
 	if err != nil {
 		return "", snapshot.ExportResult{}, err
 	}
@@ -173,6 +178,32 @@ func (s *Syncer) backupLocal(ctx context.Context, items []model.Item, st model.S
 		return "", exp, err
 	}
 	return path, exp, durable.SyncParent(path)
+}
+
+// routineMerge is the kind of the backups of merges after the first sync.
+// Two devices in use make them often, so only the newest few are kept. No
+// recovery reads them: an interrupted merge is finished from its own journal.
+// Those of a first sync (pre-merge, pre-replace-cloud) stay.
+const (
+	routineMerge     = "pre-sync-merge"
+	routineMergeKept = 3
+)
+
+func (s *Syncer) pruneRoutineBackups() {
+	dir := filepath.Join(s.cfg.Layout.Root, "sync", "backups")
+	entries, err := os.ReadDir(dir) // by name, which is by time
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), routineMerge+"-") && strings.HasSuffix(e.Name(), ".sqlite") {
+			names = append(names, e.Name())
+		}
+	}
+	for i := 0; i < len(names)-routineMergeKept; i++ {
+		tryDelete(filepath.Join(dir, names[i]))
+	}
 }
 
 // backupCloud keeps the server's snapshot in the backups folder and its

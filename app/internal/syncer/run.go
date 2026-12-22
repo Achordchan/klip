@@ -155,10 +155,12 @@ func (s *Syncer) run(ctx context.Context, progress func(Progress), reason string
 		return res, ErrSessionChanged
 	}
 	s.ForgetFirstSync() // done
-	if err := os.Remove(s.otherAccountFile()); err != nil && !os.IsNotExist(err) {
+	// In this order: while the binding is not written, the mark still says
+	// that the history may be another account's.
+	if err := s.bindAccount(account); err != nil {
 		return res, err
 	}
-	if err := s.bindAccount(account); err != nil {
+	if err := os.Remove(s.otherAccountFile()); err != nil && !os.IsNotExist(err) {
 		return res, err
 	}
 	return res, nil

@@ -239,3 +239,139 @@ func TestChosenCloudThatIsGone(t *testing.T) {
 		t.Fatalf("A has %v", got)
 	}
 }
+
+// The other way round: the local history that was to replace the cloud's is
+// gone.
+func TestChosenLocalThatIsGone(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "cloud", base, "h-1")}
+	a.run(ctx)
+	b.s.ChooseFirstSync(syncclient.AccountID(model.Str(b.settings().AuthAccessToken)), syncer.FirstSyncUseLocal)
+	if _, err := b.s.Run(ctx, nil, "test"); !errors.Is(err, syncer.ErrLocalGone) {
+		t.Fatalf("err %v", err)
+	}
+	if len(b.hist.Items()) != 0 {
+		t.Fatalf("B has %v", b.texts())
+	}
+	if res := a.run(ctx); res.Decision.Direction != syncer.None {
+		t.Fatalf("the cloud was changed: %+v", res.Decision)
+	}
+}
+
+// An item without the time of its first copy gets one in a merge. That is not
+// an edit that keeps it from being deleted.
+func TestFilledInFirstTimeIsNoEdit(t *testing.T) {
+	srv := nastest.Start(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	base := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	tok := srv.Subscribe(ctx, "three@example.com", "password1")
+	var ds []*device
+	for i := range 3 {
+		if i > 0 {
+			var err error
+			if tok, err = syncclient.New(srv.URL).Login(ctx, "three@example.com", "password1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ds = append(ds, newDevice(t, srv, string(rune('A'+i)), tok))
+	}
+	a, b, c := ds[0], ds[1], ds[2]
+	a.hist.items = []model.Item{textItem(guid(1), "old", base, "h-old")}
+	a.run(ctx)
+	b.run(ctx)
+	c.run(ctx)
+	a.hist.add(textItem(guid(2), "from A", base.Add(time.Minute), "h-a"))
+	b.hist.add(textItem(guid(3), "from B", base.Add(2*time.Minute), "h-b"))
+	a.run(ctx)
+	b.run(ctx) // merges
+	c.hist.drop("old")
+	c.run(ctx)
+	if got := c.texts(); !slices.Equal(got, []string{"from B", "from A"}) {
+		t.Errorf("C has %v", got)
+	}
+}
+
+// Copies made on both sides add up too when the one here is made while the
+// other's is being downloaded.
+func TestCopyDuringDownloadAddsUp(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "shared", base, "h-1")}
+	a.run(ctx)
+	b.run(ctx)
+	a.copyAgain("shared", base.Add(time.Minute))
+	a.run(ctx)
+	copied := false
+	_, err := b.s.Run(ctx, func(p syncer.Progress) {
+		if !copied && p.Code == "download_snapshot" {
+			copied = true
+			b.copyAgain("shared", base.Add(2*time.Minute))
+		}
+	}, "test")
+	if err != nil || !copied {
+		t.Fatalf("err %v, copied %v", err, copied)
+	}
+	a.run(ctx)
+	if a.count("shared") != 3 || b.count("shared") != 3 {
+		t.Errorf("A counts %d, B %d", a.count("shared"), b.count("shared"))
+	}
+}
+
+// Everyday merges keep a few backups, and those of the first sync stay.
+func TestBackupsOfMergesAreLimited(t *testing.T) {
+	ctx, a, b, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "first", base, "h-1")}
+	b.hist.items = []model.Item{textItem(guid(2), "own", base, "h-2")}
+	a.run(ctx)
+	b.run(ctx) // the first sync, a merge
+	a.run(ctx)
+	for i := range 5 {
+		at := base.Add(time.Duration(i+1) * time.Minute)
+		a.hist.add(textItem(guid(10+i), "a"+guid(i), at, "h-a"+guid(i)))
+		b.hist.add(textItem(guid(20+i), "b"+guid(i), at, "h-b"+guid(i)))
+		a.run(ctx)
+		if res := b.run(ctx); res.Decision.Reason != "both_changed_merge" {
+			t.Fatalf("%+v", res.Decision)
+		}
+		a.run(ctx)
+	}
+	for kind, want := range map[string]int{"pre-merge": 1, "pre-sync-merge": 3} {
+		if m, _ := filepath.Glob(filepath.Join(b.layout.Root, "sync", "backups", kind+"-*.sqlite")); len(m) != want {
+			t.Errorf("%s: %d backups, want %d", kind, len(m), want)
+		}
+	}
+}
+
+// While the new account is not bound the history stays marked as another's.
+func TestOtherAccountMarkOutlivesAFailedBinding(t *testing.T) {
+	ctx, a, _, base := twoDevices(t)
+	a.hist.items = []model.Item{textItem(guid(1), "of another", base, "h-1")}
+	mark := filepath.Join(a.layout.Root, "sync", "other-account")
+	bound := filepath.Join(a.layout.Root, "sync", "account")
+	if err := os.MkdirAll(filepath.Dir(mark), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mark, []byte("another"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.s.ChooseFirstSync(syncclient.AccountID(model.Str(a.settings().AuthAccessToken)), syncer.FirstSyncMerge)
+	_, err := a.s.Run(ctx, func(p syncer.Progress) {
+		if p.Code == "upload_snapshot" { // a folder in its place: it cannot be written
+			_ = os.Remove(bound)
+			_ = os.MkdirAll(filepath.Join(bound, "x"), 0o700)
+		}
+	}, "test")
+	if err == nil {
+		t.Fatal("the binding was written")
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Fatalf("the mark is gone: %v", err)
+	}
+	if err := os.RemoveAll(bound); err != nil {
+		t.Fatal(err)
+	}
+	a.run(ctx)
+	if _, err := os.Stat(mark); !os.IsNotExist(err) {
+		t.Fatalf("the mark is still there: %v", err)
+	}
+}
